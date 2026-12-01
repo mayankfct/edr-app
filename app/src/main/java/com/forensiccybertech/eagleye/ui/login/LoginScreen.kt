@@ -162,7 +162,7 @@ fun LoginScreen(app: EagleEyeApp, sessionExpired: Boolean) = EagleEyeTheme(darkT
                     leadingIcon = { Icon(Icons.Filled.Lock, null, tint = Color(0xFFB8C7DD)) },
                     trailingIcon = { IconButton({ showPassword = !showPassword }) { Icon(if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (showPassword) "Hide password" else "Show password", tint = Color(0xFFB8C7DD)) } },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = if (showPassword) KeyboardType.VisiblePassword else KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { vm.login(identifier, password) }),
                     modifier = Modifier.fillMaxWidth()
                 )

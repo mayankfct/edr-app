@@ -230,8 +230,8 @@ fun RuleEditorDialog(
     var eventType by remember { mutableStateOf(initial?.eventType.orEmpty()) }
     var severity by remember { mutableStateOf(initial?.severity?.ifEmpty { null } ?: "") }
     var active by remember { mutableStateOf(initial?.status != "disable") }
-    var groupIds by remember { mutableStateOf(initial?.groupIds?.toSet() ?: emptySet()) }
-    var values by remember { mutableStateOf(initial?.conditionPairs?.associate { it.field to it.regex } ?: emptyMap()) }
+    var groupIds by remember { mutableStateOf<Set<String>>(initial?.groupIds?.toSet() ?: emptySet()) }
+    var values by remember { mutableStateOf<Map<String, String>>(initial?.conditionPairs?.associate { it.field to it.regex } ?: emptyMap()) }
     var fields by remember { mutableStateOf<List<RuleField>>(emptyList()) }
     var fieldsLoading by remember { mutableStateOf(false) }
     var fieldsError by remember { mutableStateOf<String?>(null) }
