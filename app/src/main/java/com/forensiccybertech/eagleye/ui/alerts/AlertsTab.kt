@@ -1,5 +1,7 @@
 package com.forensiccybertech.eagleye.ui.alerts
 
+import com.forensiccybertech.eagleye.ui.components.EmptyState
+import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -199,8 +201,8 @@ fun AlertsTab(app: EagleEyeApp, onOpen: (Alert) -> Unit) {
                         Text("${shown.size} loaded", style = MonoSmall, color = Eagle.colors.glow)
                     }
                 }
-                ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-                if (shown.isEmpty() && !ui.refreshing && ui.error == null) item { Text("No alerts match.") }
+                ui.error?.let { item { ErrorState(it, vm::refresh) } }
+                if (shown.isEmpty() && !ui.refreshing && ui.error == null) item { EmptyState("No alerts match.") }
                 items(shown, key = { it.id }) { AlertCard(it) { onOpen(it) } }
                 if (ui.loadingMore) item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {

@@ -1,0 +1,182 @@
+package com.forensiccybertech.eagleye
+
+import com.forensiccybertech.eagleye.data.FieldRegex
+import com.forensiccybertech.eagleye.network.IoaWriter
+import com.forensiccybertech.eagleye.network.RuleInput
+import com.forensiccybertech.eagleye.network.WriteException
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+
+class IoaWriterTest {
+    private lateinit var server: MockWebServer
+    private lateinit var writer: IoaWriter
+
+    @Before fun setUp() {
+        server = MockWebServer().also { it.start() }
+        val base = server.url("/").toString()
+        writer = IoaWriter(OkHttpClient(), base = base, origin = "https://app.example", authBase = base.trimEnd('/'))
+    }
+
+    @After fun tearDown() { server.shutdown() }
+
+    private fun body(r: okhttp3.mockwebserver.RecordedRequest) = Json.parseToJsonElement(r.body.readUtf8()) as JsonObject
+    private fun ok(body: String = "{}") = server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+
+    @Test fun createGroupSendsBodyAndOrigin() = runBlocking {
+        ok()
+        writer.createGroup("Finance", "Finance team")
+        val r = server.takeRequest()
+        assertEquals("POST", r.method)
+        assertEquals("/api/v1/custom-rule-groups", r.path)
+        assertEquals("https://app.example", r.getHeader("Origin"))
+        assertEquals("Finance", (body(r)["name"] as JsonPrimitive).content)
+        assertEquals("Finance team", (body(r)["description"] as JsonPrimitive).content)
+    }
+
+    @Test fun deleteHasNoBody() = runBlocking {
+        ok()
+        writer.deleteGroup("g1")
+        val r = server.takeRequest()
+        assertEquals("DELETE", r.method)
+        assertEquals("/api/v1/custom-rule-groups/g1", r.path)
+        assertEquals(0L, r.bodySize)
+    }
+
+    @Test fun createRuleBodyHasEveryField() = runBlocking {
+        ok()
+        writer.createRule(RuleInput("T", "D", "process_create", "high", "active", "kill_process", "g1",
+            listOf(FieldRegex("process_name", "calc\\.exe")), listOf(FieldRegex("user", "admin"))))
+        val b = body(server.takeRequest())
+        assertEquals("process_create", (b["event_type"] as JsonPrimitive).content)
+        assertEquals("kill_process", (b["auto_action"] as JsonPrimitive).content)
+        assertEquals("g1", (b["group_id"] as JsonPrimitive).content)
+        val c = (b["conditions"] as JsonArray)[0] as JsonObject
+        assertEquals("process_name", (c["field"] as JsonPrimitive).content)
+        assertEquals("calc\\.exe", (c["regex"] as JsonPrimitive).content)
+        assertEquals(1, (b["exclusions"] as JsonArray).size)
+    }
+
+    @Test fun emptyAutoActionAndGroupAreOmitted() = runBlocking {
+        ok()
+        writer.createRule(RuleInput("T", "", "e", "low", "active", "", null, listOf(FieldRegex("f", "r")), emptyList()))
+        val b = body(server.takeRequest())
+        assertNull(b["auto_action"])
+        assertNull(b["group_id"])
+    }
+
+    @Test fun statusChangeIsAPartialUpdate() = runBlocking {
+        ok()
+        writer.setRuleStatus("r1", "disable")
+        val r = server.takeRequest()
+        assertEquals("PUT", r.method)
+        assertEquals("/api/v1/custom-rules/r1", r.path)
+        assertEquals(setOf("status"), body(r).keys)
+    }
+
+    @Test fun deviceActionsHitTheConsolePaths() = runBlocking {
+        repeat(7) { ok() }
+        writer.isolate("T1", "h1"); writer.unisolate("T1", "h1"); writer.forceUpdate("T1", "h1")
+        writer.restartAgent("a1"); writer.uninstallAgent("a1"); writer.restoreQuarantined("x1", false); writer.deleteActionLog("x1", "quarantine_file")
+        val paths = (1..7).map { server.takeRequest().let { r -> "${r.method} ${r.path}" } }
+        assertEquals(listOf(
+            "POST /api/v1/tenants/T1/hosts/h1/isolate", "POST /api/v1/tenants/T1/hosts/h1/unisolate", "POST /api/v1/tenants/T1/hosts/h1/force-update",
+            "POST /api/v1/agents/a1/restart", "POST /api/v1/agents/a1/uninstall", "POST /api/v1/actions/x1/restore", "DELETE /api/v1/actions/x1/quarantine_file",
+        ), paths)
+    }
+
+    @Test fun bulkActionsSendScopeAll() = runBlocking {
+        ok(); ok()
+        writer.restartAllAgents(); writer.updateAllAgents("T1")
+        val a = server.takeRequest(); val b = server.takeRequest()
+        assertEquals("/api/v1/hosts/restart", a.path)
+        assertEquals("all", (body(a)["scope"] as JsonPrimitive).content)
+        assertEquals("/api/v1/tenants/T1/hosts/force-update", b.path)
+        assertEquals("all", (body(b)["scope"] as JsonPrimitive).content)
+    }
+
+    @Test fun recipientBodies() = runBlocking {
+        ok(); ok()
+        writer.addRecipient("T1", "a@b.co", "Ann", 3)
+        writer.updateRecipient("r1", "T1", "a@b.co", "Ann", 4, listOf("g1"))
+        val add = body(server.takeRequest()); val upd = server.takeRequest()
+        assertEquals("T1", (add["tenant_id"] as JsonPrimitive).content)
+        assertEquals("3", (add["min_severity"] as JsonPrimitive).content)
+        assertEquals("/api/v1/notifications/recipients/r1", upd.path)
+        assertEquals(1, (body(upd)["group_ids"] as JsonArray).size)
+    }
+
+    @Test fun consentToggle() = runBlocking {
+        ok()
+        writer.setLiveResponseConsent("T1", false)
+        val r = server.takeRequest()
+        assertEquals("PUT", r.method)
+        assertEquals("/api/v1/tenants/T1/lr/settings", r.path)
+        assertEquals("false", (body(r)["require_consent"] as JsonPrimitive).content)
+    }
+
+    // ---- error mapping ----
+    private fun failure(code: Int, text: String = ""): WriteException = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(code).setBody(text))
+        try { writer.createGroup("x", ""); fail("expected WriteException"); error("unreachable") } catch (e: WriteException) { e }
+    }
+
+    @Test fun serverMessageIsShownFor4xx() {
+        val e = failure(409, """{"error":"Group name already exists"}""")
+        assertEquals(409, e.code)
+        assertEquals("Group name already exists", e.message)
+    }
+
+    @Test fun messageFieldAndDetailFieldAreUnderstood() {
+        assertEquals("Bad name", failure(400, """{"message":"Bad name"}""").message)
+        assertEquals("Too long", failure(422, """{"detail":"Too long"}""").message)
+    }
+
+    @Test fun genericMessagesForAuthAndServerErrors() {
+        assertEquals("Session expired. Sign in again.", failure(401).message)
+        assertEquals("You don't have permission to change this.", failure(403).message)
+        assertTrue(failure(500, """{"error":"stack trace secret"}""").message.startsWith("Server error"))
+        assertTrue(!failure(500, """{"error":"stack trace secret"}""").message.contains("secret"))
+    }
+
+    @Test fun nonJsonErrorBodyDoesNotCrash() {
+        assertTrue(failure(400, "<html>oops</html>").message.isNotEmpty())
+    }
+
+    // ---- tenant + permissions ----
+    @Test fun tenantIdComesFromMeAndIsCached() = runBlocking {
+        ok("""{"tenant_id":"T9","email":"x"}""")
+        assertEquals("T9", writer.tenantId())
+        assertEquals("T9", writer.tenantId())            // second call must not hit the network
+        assertEquals(1, server.requestCount)
+        assertEquals("/api/me", server.takeRequest().path)
+    }
+
+    @Test fun tenantIdIsNullWhenMeFails() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        assertNull(writer.tenantId())
+    }
+
+    @Test fun permissionsAreReadFromTheAuthHost() = runBlocking {
+        ok("""{"permissions":["edr:host_isolate"]}""")
+        assertEquals(setOf("edr:host_isolate"), writer.permissions())
+        assertEquals("/api/auth/permissions", server.takeRequest().path)
+    }
+
+    @Test fun permissionsFailureMeansDontRestrict() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertNull(writer.permissions())
+    }
+}

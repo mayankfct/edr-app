@@ -1,5 +1,7 @@
 package com.forensiccybertech.eagleye.ui.dashboard
 
+import com.forensiccybertech.eagleye.ui.components.EmptyState
+import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -136,7 +138,7 @@ fun DashboardTab(app: EagleEyeApp, onOpenAlert: (Alert) -> Unit, onSeeAllAlerts:
 
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            ui.error?.let { ErrorState(it, vm::refresh) }
             if (ui.updatedAt > 0 || ui.partial) {
                 val t = if (ui.updatedAt > 0) "Updated " + java.time.LocalTime.ofInstant(java.time.Instant.ofEpochMilli(ui.updatedAt), java.time.ZoneId.systemDefault())
                     .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")) else "Not yet fully loaded"

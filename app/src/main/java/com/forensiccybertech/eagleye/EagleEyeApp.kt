@@ -17,6 +17,7 @@ class EagleEyeApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.forensiccybertech.eagleye.util.CrashGuard.install(this)
         val jar = EncryptedCookieJar(SecureTokenStore(this))
         session = SessionManager(jar)
         api = ApiClient(jar, session)
@@ -31,9 +32,14 @@ class EagleEyeApp : Application() {
     val pendingAlertId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     @Volatile var lastActiveMs: Long = System.currentTimeMillis()
 
+    /** Permissions of the signed-in user; null until loaded or if the server doesn't say (then every control stays visible). */
+    val permissions = kotlinx.coroutines.flow.MutableStateFlow<Set<String>?>(null)
+    fun can(permission: String): Boolean = permissions.value?.contains(permission) ?: true
+
     /** Sign out everywhere: stop notifications, tell the server, wipe local session. */
     suspend fun signOut() {
         setNotifications(false)
+        permissions.value = null
         auth.logout()
     }
 

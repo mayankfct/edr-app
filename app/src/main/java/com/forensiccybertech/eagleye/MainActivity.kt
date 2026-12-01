@@ -17,6 +17,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.forensiccybertech.eagleye.ui.components.ErrorPage
+import com.forensiccybertech.eagleye.util.CrashGuard
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -48,7 +52,13 @@ class MainActivity : ComponentActivity() {
             EagleEyeTheme(darkTheme = dark) {
                 val state by app.session.state.collectAsStateWithLifecycle()
                 val online by remember { applicationContext.onlineFlow() }.collectAsStateWithLifecycle(initialValue = true)
+                var crashed by remember { mutableStateOf(CrashGuard.pending(applicationContext) != null) }
                 Surface(Modifier.fillMaxSize()) {
+                    if (crashed) {
+                        ErrorPage("EaglEye closed unexpectedly", "Sorry about that. Your session is safe. If this keeps happening, update the app or tell your administrator.",
+                            "Continue") { CrashGuard.clear(applicationContext); crashed = false }
+                        return@Surface
+                    }
                     Column(Modifier.fillMaxSize()) {
                         // Signed in: the header's LIVE/OFFLINE pill covers connectivity. Login screen gets a banner.
                         if (!online && state != SessionState.LoggedIn) Text(

@@ -91,6 +91,9 @@ fun MainScaffold(app: EagleEyeApp) {
     val ctx = LocalContext.current
     var exporting by remember { mutableStateOf(false) }
 
+    // Permissions decide which write controls are shown (the server enforces them either way).
+    LaunchedEffect(Unit) { app.permissions.value = app.api.writer.permissions() }
+
     // A tapped notification opens that alert's detail.
     val pending by app.pendingAlertId.collectAsStateWithLifecycle()
     LaunchedEffect(pending) {

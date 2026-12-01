@@ -1,5 +1,7 @@
 package com.forensiccybertech.eagleye.ui.vulns
 
+import com.forensiccybertech.eagleye.ui.components.EmptyState
+import com.forensiccybertech.eagleye.ui.components.ErrorState
 import com.forensiccybertech.eagleye.data.StatsParser
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableIntStateOf
@@ -162,7 +164,7 @@ private fun FindingsScreen(app: EagleEyeApp, host: String?) {
 
     PullToRefreshBox(isRefreshing = ui.refreshing, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), state = listState, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
             ui.summary?.let { s ->
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -199,6 +201,7 @@ private fun FindingsScreen(app: EagleEyeApp, host: String?) {
                     }
                 }
             }
+            item { VulnInsights(app, host) }
             val kev = ui.topCves.filter { it.kev }.ifEmpty { ui.topCves }
             if (kev.isNotEmpty()) item {
                 SectionCard("Active exploited (KEV) intel", accent = e.critical.fg) { kev.take(5).forEach { CveRow(it) } }
@@ -216,7 +219,7 @@ private fun FindingsScreen(app: EagleEyeApp, host: String?) {
                     }
                 }
             }
-            if (shown.isEmpty() && !ui.refreshing && ui.error == null) item { Text("No findings.") }
+            if (shown.isEmpty() && !ui.refreshing && ui.error == null) item { EmptyState("No findings.") }
             items(shown, key = { it.key }) { FindingCard(it) }
             if (ui.loadingMore) item { Box(Modifier.fillMaxWidth(), Alignment.Center) { CircularProgressIndicator() } }
         }

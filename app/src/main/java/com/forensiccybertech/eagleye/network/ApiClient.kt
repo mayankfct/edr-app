@@ -32,6 +32,13 @@ private val ACTION_ROUTES = listOf(
     "POST" to Regex("^/api/v1/tenants/[^/]+/hosts/[^/]+/(isolate|unisolate|force-update)$"),
     "POST" to Regex("^/api/v1/agents/[^/]+/(restart|uninstall)$"),
     "POST" to Regex("^/api/v1/actions/[^/]+/restore$"),
+    "DELETE" to Regex("^/api/v1/actions/[^/]+/[^/]+$"),                      // remove an action-log entry
+    "POST" to Regex("^/api/v1/hosts/restart$"),                              // restart all agents (scope in body)
+    "POST" to Regex("^/api/v1/tenants/[^/]+/hosts/force-update$"),           // update all agents
+    "POST" to Regex("^/api/v1/notifications/recipients$"),
+    "PUT" to Regex("^/api/v1/notifications/recipients/[^/]+$"),
+    "DELETE" to Regex("^/api/v1/notifications/recipients/[^/]+$"),
+    "PUT" to Regex("^/api/v1/tenants/[^/]+/lr/settings$"),                   // live-response consent setting
 )
 
 /** True for the only writes the app may send: Custom IOA rules/groups, USB-block rule, and the device actions above. */
@@ -118,6 +125,7 @@ class ApiClient(jar: EncryptedCookieJar, session: SessionManager) {
     val vulns: VulnsService = retrofit.create(VulnsService::class.java)
     val ioa: IoaService = retrofit.create(IoaService::class.java)
     val actions: ActionsService = retrofit.create(ActionsService::class.java)
+    val settings: SettingsService = retrofit.create(SettingsService::class.java)
     /** Create/edit/delete for Custom IOA rules and groups; the only writes the guard allows. */
     val writer = IoaWriter(http)
 }

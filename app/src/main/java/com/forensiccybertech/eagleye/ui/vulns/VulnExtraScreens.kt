@@ -1,5 +1,7 @@
 package com.forensiccybertech.eagleye.ui.vulns
 
+import com.forensiccybertech.eagleye.ui.components.EmptyState
+import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -135,8 +137,8 @@ fun SoftwareScreen(app: EagleEyeApp, host: String?) {
                     SuggestField(query, { query = it }, "Search applications…", emptyList(), onPick = { query = it; vm.search(it) }, onSearch = { vm.search(query) }, modifier = Modifier.fillMaxWidth())
                 }
             }
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (ui.items.isEmpty() && !ui.loading && ui.error == null) item { Text("No software found.") }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
+            if (ui.items.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No software found.") }
             items(ui.items, key = { "${it.hostname}|${it.name}|${it.version}|${it.installDate}|${it.source}" }) { SoftwareCard(it) }
             item { MoreButton(ui.items.size < ui.total, ui.loadingMore, vm::loadMore) }
         }
@@ -178,8 +180,8 @@ fun AppsScreen(app: EagleEyeApp, host: String?) {
                     KpiCard("Known exploited", fmt(ui.items.count { it.kev > 0 }), e.critical.fg, Modifier.weight(1f), footnote = "of ${fmt(ui.items.size)} loaded")
                 }
             }
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (ui.items.isEmpty() && !ui.loading && ui.error == null) item { Text("No vulnerable applications.") }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
+            if (ui.items.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No vulnerable applications.") }
             items(ui.items, key = { it.name + "|" + it.version }) { AppCard(it) }
             item { MoreButton(ui.items.size < ui.total, ui.loadingMore, vm::loadMore) }
         }
@@ -242,8 +244,8 @@ fun ScansScreen(app: EagleEyeApp, host: String?) {
                     KpiCard("Changed", fmt(ui.scans.count { it.changed }), e.warning, Modifier.weight(1f), footnote = "software changed since last scan")
                 }
             }
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (ui.scans.isEmpty() && !ui.loading && ui.error == null) item { Text("No vulnerability scans have run yet.") }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
+            if (ui.scans.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No vulnerability scans have run yet.") }
             items(ui.scans, key = { it.agentId + "|" + it.scannedAt + "|" + it.hostname }) { ScanCard(it) }
         }
     }
@@ -262,6 +264,56 @@ private fun ScanCard(s: VulnScan) {
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (s.trigger.isNotEmpty()) TagChip(s.trigger.replaceFirstChar { it.uppercase() }, MaterialTheme.colorScheme.primary)
                 if (s.changed) TagChip("Changed", e.warning)
+            }
+        }
+    }
+}
+
+// ───────────────────────── Findings insights: vulnerability timeline and top hosts ─────────────────────────
+
+data class InsightsUi(val timeline: List<com.forensiccybertech.eagleye.data.TimelinePoint> = emptyList(), val hosts: List<com.forensiccybertech.eagleye.data.TopHost> = emptyList(),
+    val loading: Boolean = true, val error: String? = null)
+
+class InsightsViewModel(private val app: EagleEyeApp, private val host: String?) : ViewModel() {
+    private val _ui = MutableStateFlow(InsightsUi())
+    val ui: StateFlow<InsightsUi> = _ui
+    init { refresh() }
+    fun refresh() {
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(loading = true, error = null)
+            try {
+                val t = com.forensiccybertech.eagleye.data.ConsoleParser.vulnTimeline(app.api.vulns.timeline(host).use { it.string() })
+                val h = runCatching { com.forensiccybertech.eagleye.data.ConsoleParser.topHosts(app.api.vulns.topHosts(host).use { it.string() }) }.getOrDefault(emptyList())
+                _ui.value = InsightsUi(t, h, loading = false)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _ui.value = _ui.value.copy(loading = false, error = errorMessage(e)) }
+        }
+    }
+}
+
+@Composable
+fun VulnInsights(app: EagleEyeApp, host: String?) {
+    val vm: InsightsViewModel = viewModel(key = "insights-${host.orEmpty()}", factory = viewModelFactory { initializer { InsightsViewModel(app, host) } })
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val e = Eagle.colors
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ui.error?.let { com.forensiccybertech.eagleye.ui.components.ErrorState(it, vm::refresh) }
+        if (ui.timeline.isNotEmpty()) com.forensiccybertech.eagleye.ui.components.SectionCard(
+            "Vulnerability timeline", subtitle = "New vulnerabilities discovered, last ${ui.timeline.size} days",
+            trailing = { MonoPill(fmt(ui.timeline.sumOf { it.count })) },
+        ) {
+            com.forensiccybertech.eagleye.ui.components.BarList(
+                ui.timeline.takeLast(14).map { com.forensiccybertech.eagleye.data.NameCount(it.label.take(10), it.count) }, MaterialTheme.colorScheme.primary, max = 14)
+        }
+        if (ui.hosts.isNotEmpty()) com.forensiccybertech.eagleye.ui.components.SectionCard("Top hosts by exposure", subtitle = "Hosts with the highest vulnerability exposure", accent = e.critical.fg) {
+            ui.hosts.take(8).forEach { h ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(h.hostname.ifEmpty { "—" }, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${fmt(h.totalCves)} CVEs · ${fmt(h.exploitable)} exploitable", style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (h.maxCvss > 0) MonoPill("CVSS %.1f".format(h.maxCvss), if (h.maxCvss >= 9) e.critical.fg else if (h.maxCvss >= 7) e.high.fg else e.warning)
+                }
             }
         }
     }

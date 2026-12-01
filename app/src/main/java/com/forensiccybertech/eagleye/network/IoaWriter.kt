@@ -31,10 +31,14 @@ data class RuleInput(
  * Paths and bodies come from the console's own API client: POST/PUT/DELETE /api/v1/custom-rules[/{id}] and
  * /api/v1/custom-rule-groups[/{id}]. The console sends from the app origin, so we send that Origin header too.
  */
-class IoaWriter(private val http: OkHttpClient) {
+class IoaWriter(
+    private val http: OkHttpClient,
+    base: String = BuildConfig.BASE_URL,
+    private val origin: String = "https://${BuildConfig.APP_HOST}",
+    private val authBase: String = "https://${BuildConfig.AUTH_HOST}",
+) {
     private val json = "application/json".toMediaType()
-    private val origin = "https://${BuildConfig.APP_HOST}"
-    private val base = BuildConfig.BASE_URL.trimEnd('/')
+    private val base = base.trimEnd('/')
 
     private suspend fun send(method: String, path: String, body: JsonElement?): String = withContext(Dispatchers.IO) {
         val rb = if (body == null) (if (method == "DELETE") null else "".toRequestBody(json)) else body.toString().toRequestBody(json)
@@ -72,6 +76,34 @@ class IoaWriter(private val http: OkHttpClient) {
     suspend fun setRuleStatus(id: String, status: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("status", status) })
     suspend fun moveRule(id: String, groupId: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("group_id", groupId) })
     suspend fun deleteRule(id: String) = send("DELETE", "/api/v1/custom-rules/$id", null)
+    // Settings: alert e-mail recipients and the live-response consent switch.
+    suspend fun addRecipient(tenant: String, email: String, name: String, minSeverity: Int) =
+        send("POST", "/api/v1/notifications/recipients", buildJsonObject {
+            put("tenant_id", tenant); put("email", email); put("display_name", name); put("min_severity", minSeverity)
+        })
+    suspend fun updateRecipient(id: String, tenant: String, email: String, name: String, minSeverity: Int, groupIds: List<String>) =
+        send("PUT", "/api/v1/notifications/recipients/$id", buildJsonObject {
+            put("tenant_id", tenant); put("email", email); put("display_name", name); put("min_severity", minSeverity)
+            put("group_ids", JsonArray(groupIds.map { JsonPrimitive(it) }))
+        })
+    suspend fun deleteRecipient(id: String) = send("DELETE", "/api/v1/notifications/recipients/$id", null)
+    suspend fun setLiveResponseConsent(tenant: String, required: Boolean) =
+        send("PUT", "/api/v1/tenants/$tenant/lr/settings", buildJsonObject { put("require_consent", required) })
+
+    // Fleet-wide actions, as in the console's Devices page. The UI asks for an explicit confirmation first.
+    suspend fun restartAllAgents() = send("POST", "/api/v1/hosts/restart", buildJsonObject { put("scope", "all") })
+    suspend fun updateAllAgents(tenant: String) = send("POST", "/api/v1/tenants/$tenant/hosts/force-update", buildJsonObject { put("scope", "all") })
+    suspend fun deleteActionLog(id: String, actionType: String) = send("DELETE", "/api/v1/actions/$id/$actionType", null)
+
+    /** Permission strings of the signed-in user (GET auth /api/auth/permissions), or null if unavailable (then nothing is hidden). */
+    suspend fun permissions(): Set<String>? = withContext(Dispatchers.IO) {
+        runCatching {
+            http.newCall(Request.Builder().url("$authBase/api/auth/permissions").get().build()).execute().use { r ->
+                if (!r.isSuccessful) null else com.forensiccybertech.eagleye.data.ConsoleParser.permissions(r.body?.string().orEmpty())
+            }
+        }.getOrNull()
+    }
+
     suspend fun usbBlock(serials: List<String>) =
         send("POST", "/api/v1/custom-rules/usb-block", buildJsonObject { put("whitelist_serials", JsonArray(serials.map { JsonPrimitive(it) })) })
 
@@ -94,7 +126,7 @@ class IoaWriter(private val http: OkHttpClient) {
     /** Tenant id for tenant-scoped calls: from the signed-in session on the auth host (GET /api/me), cached. */
     suspend fun tenantId(): String? = tenantCache ?: withContext(Dispatchers.IO) {
         runCatching {
-            http.newCall(Request.Builder().url("https://${BuildConfig.AUTH_HOST}/api/me").get().build()).execute().use { r ->
+            http.newCall(Request.Builder().url("$authBase/api/me").get().build()).execute().use { r ->
                 val o = Json.parseToJsonElement(r.body?.string().orEmpty()) as JsonObject
                 (o["tenant_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
             }

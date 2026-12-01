@@ -1,0 +1,103 @@
+package com.forensiccybertech.eagleye
+
+import com.forensiccybertech.eagleye.data.ConsoleParser
+import com.forensiccybertech.eagleye.ui.more.validateRecipient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ConsoleParserTest {
+    @Test fun recipients() {
+        val r = ConsoleParser.recipients("""{"recipients":[{"id":"r1","email":"a@b.co","display_name":"Ann","min_severity":3,"groups":[{"id":"g1"}],"created_at":"2026-01-01"},{"email":"no-id@x.co"}],"count":2}""")
+        assertEquals(1, r.size)               // rows without an id can't be edited, so they are dropped
+        assertEquals(3, r[0].minSeverity)
+        assertEquals(listOf("g1"), r[0].groupIds)
+    }
+
+    @Test fun recipientsAcceptGroupIdsAndBareArray() {
+        val r = ConsoleParser.recipients("""[{"id":"r1","email":"a@b.co","display_name":"A","min_severity":"2","group_ids":["g9"]}]""")
+        assertEquals(listOf("g9"), r[0].groupIds)
+        assertEquals(2, r[0].minSeverity)
+    }
+
+    @Test fun recipientsSurviveGarbage() {
+        assertTrue(ConsoleParser.recipients("not json").isEmpty())
+        assertTrue(ConsoleParser.recipients("{}").isEmpty())
+    }
+
+    @Test fun install() {
+        val i = ConsoleParser.install("""{"cid":"ABC-123","prerequisites":["Admin rights","Internet"],"steps":["Download","Run installer"]}""")
+        assertEquals("ABC-123", i.cid)
+        assertEquals(2, i.prerequisites.size)
+        assertEquals("Run installer", i.steps[1])
+    }
+
+    @Test fun installAcceptsObjectSteps() {
+        assertEquals(listOf("One"), ConsoleParser.install("""{"cid":"x","steps":[{"title":"One"}]}""").steps)
+    }
+
+    @Test fun consentDefaultsToRequired() {
+        assertTrue(ConsoleParser.requireConsent("""{"require_consent":true}"""))
+        assertFalse(ConsoleParser.requireConsent("""{"require_consent":false}"""))
+        assertTrue(ConsoleParser.requireConsent("{}"))
+        assertTrue(ConsoleParser.requireConsent("garbage"))
+    }
+
+    @Test fun permissions() {
+        assertEquals(setOf("edr:alert_read", "edr:host_isolate"), ConsoleParser.permissions("""{"permissions":["edr:alert_read","edr:host_isolate"]}"""))
+        assertEquals(setOf("a"), ConsoleParser.permissions("""["a"]"""))
+        assertEquals(emptySet<String>(), ConsoleParser.permissions("""{"permissions":[]}"""))
+    }
+
+    @Test fun unusablePermissionResponseMeansDontRestrict() {
+        assertNull(ConsoleParser.permissions("""{"error":"x"}"""))
+        assertNull(ConsoleParser.permissions("garbage"))
+    }
+
+    @Test fun deviceEvents() {
+        val e = ConsoleParser.deviceEvents("""{"alerts":[{"alert_id":"1","@timestamp":"2026-11-30T10:00:00Z","severity":"HIGH","hostname":"PC1","rule_name":"USB","device_name":"  SanDisk  ","device_class":"DiskDrive","vendor_id":"0781","product_id":"5581","serial_number":"S1","is_removable":true,"auto_action_name":"block"}]}""")
+        assertEquals(1, e.size)
+        assertEquals("high", e[0].severity)
+        assertEquals("SanDisk", e[0].deviceName)
+        assertTrue(e[0].removable)
+        assertEquals("0781", e[0].vendorId)
+    }
+
+    @Test fun deviceEventsAcceptOpenSearchHits() {
+        val e = ConsoleParser.deviceEvents("""[{"_source":{"alert_id":"9","hostname":"H","severity":"low"}}]""")
+        assertEquals("9", e[0].id)
+        assertFalse(e[0].removable)
+    }
+
+    @Test fun topHosts() {
+        val h = ConsoleParser.topHosts("""{"hosts":[{"hostname":"PC1","total_cves":"1,204","exploitable":3,"max_cvss":9.8}]}""")
+        assertEquals(1204, h[0].totalCves)
+        assertEquals(9.8, h[0].maxCvss, 0.001)
+    }
+
+    @Test fun timeline() {
+        val t = ConsoleParser.vulnTimeline("""{"days":2,"timeline":[{"date":"2026-11-29","count":4},{"day":"2026-11-30","count":7}]}""")
+        assertEquals(listOf("2026-11-29", "2026-11-30"), t.map { it.label })
+        assertEquals(11, t.sumOf { it.count })
+    }
+
+    @Test fun timelineFindsTheDateWhateverItIsCalled() {
+        val t = ConsoleParser.vulnTimeline("""{"timeline":[{"when_seen":"Mon","count":2}]}""")
+        assertEquals("Mon", t[0].label)
+        assertNotNull(t[0])
+    }
+
+    // ---- recipient form validation (same rules as the console's form) ----
+    @Test fun validation() {
+        assertNull(validateRecipient("a@b.co", "Ann"))
+        assertEquals("Email is required.", validateRecipient("  ", "Ann"))
+        assertEquals("Enter a valid email address.", validateRecipient("not-an-email", "Ann"))
+        assertEquals("Enter a valid email address.", validateRecipient("a@b", "Ann"))
+        assertEquals("Display name is required.", validateRecipient("a@b.co", " "))
+        assertEquals("Display name can be at most 120 characters.", validateRecipient("a@b.co", "x".repeat(121)))
+        assertNull(validateRecipient("a@b.co", "x".repeat(120)))
+    }
+}

@@ -1,5 +1,8 @@
 package com.forensiccybertech.eagleye.ui.hosts
 
+import com.forensiccybertech.eagleye.ui.more.Perm
+import com.forensiccybertech.eagleye.ui.components.EmptyState
+import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -91,6 +94,23 @@ class HostsViewModel(private val app: EagleEyeApp) : ViewModel() {
 
     fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
 
+    /** Fleet-wide restart or update of every agent (console "restart all" / "update all"). */
+    fun fleet(kind: String) {
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(busyId = "*")
+            val w = app.api.writer
+            val msg = try {
+                if (kind == "restart") { w.restartAllAgents(); "Restart requested for all agents" }
+                else {
+                    val t = w.tenantId() ?: throw WriteException(0, "Couldn't determine your tenant.")
+                    w.updateAllAgents(t); "Update requested for all agents"
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { (e as? WriteException)?.message ?: "Couldn't reach the server. Check your connection." }
+            _ui.value = _ui.value.copy(busyId = null, notice = msg)
+        }
+    }
+
     /** Runs one confirmed device action. [kind]: isolate, unisolate, restart, update, uninstall; [groupId] for kind "group". */
     fun act(h: Host, kind: String, groupId: String? = null) {
         viewModelScope.launch {
@@ -147,6 +167,14 @@ fun HostsTab(app: EagleEyeApp) {
     val ctx = LocalContext.current
     var confirm by remember { mutableStateOf<Pair<Host, String>?>(null) }
     var pickGroup by remember { mutableStateOf<Host?>(null) }
+    var fleetAsk by remember { mutableStateOf<String?>(null) }
+    val canIsolate = app.can(Perm.HOST_ISOLATE)
+    val canCommand = app.can(Perm.HOST_COMMAND)
+    fleetAsk?.let { k ->
+        ConfirmDialog(if (k == "restart") "Restart all agents" else "Update all agents",
+            if (k == "restart") "Restart the EaglEye agent on EVERY device in your fleet? Devices may briefly stop reporting." else "Ask EVERY device to update its agent now?",
+            if (k == "restart") "Restart all" else "Update all", { vm.fleet(k); fleetAsk = null }, { fleetAsk = null })
+    }
     LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); vm.clearNotice() } }
     confirm?.let { (h, kind) ->
         val (title, text, label) = when (kind) {
@@ -171,7 +199,7 @@ fun HostsTab(app: EagleEyeApp) {
 
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
             ui.data?.let { d ->
                 item {
                     val online = d.hosts.count { it.online == true }
@@ -198,19 +226,25 @@ fun HostsTab(app: EagleEyeApp) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SuggestField(query, { query = it }, "Search host, user or IP", suggestions, onPick = { query = it }, onSearch = {}, modifier = Modifier.fillMaxWidth())
                     val names = mapOf("all" to "All", "online" to "Online", "offline" to "Offline", "isolated" to "Isolated")
-                    DropdownChip("Status", names.getValue(status), names.map { (k, v) -> k as String? to v }, { status = it ?: "all" }, active = status != "all")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        DropdownChip("Status", names.getValue(status), names.map { (k, v) -> k as String? to v }, { status = it ?: "all" }, active = status != "all")
+                        if (canCommand) {
+                            androidx.compose.material3.OutlinedButton({ fleetAsk = "restart" }, enabled = ui.busyId == null) { Text("Restart all") }
+                            androidx.compose.material3.OutlinedButton({ fleetAsk = "update" }, enabled = ui.busyId == null) { Text("Update all") }
+                        }
+                    }
                 }
             }
-            if (hosts.isEmpty() && !ui.loading && ui.error == null) item { Text("No devices.") }
+            if (hosts.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No devices.") }
             items(hosts, key = { it.id.ifEmpty { it.hostname } }) { h ->
-                HostCard(h, busy = ui.busyId == h.id, onAction = { k -> if (k == "group") pickGroup = h else confirm = h to k })
+                HostCard(h, busy = ui.busyId == h.id || ui.busyId == "*", canIsolate = canIsolate, canCommand = canCommand, onAction = { k -> if (k == "group") pickGroup = h else confirm = h to k })
             }
         }
     }
 }
 
 @Composable
-private fun HostCard(h: Host, busy: Boolean, onAction: (String) -> Unit) {
+private fun HostCard(h: Host, busy: Boolean, canIsolate: Boolean, canCommand: Boolean, onAction: (String) -> Unit) {
     val e = Eagle.colors
     val statusColor = when (h.online) { true -> e.glow; false -> e.info.fg; null -> e.info.fg }
     Card(
@@ -230,17 +264,19 @@ private fun HostCard(h: Host, busy: Boolean, onAction: (String) -> Unit) {
                     h.online == false -> TagChip("Offline", e.info.fg)
                     else -> TagChip("Unknown", e.info.fg)
                 }
-                if (h.id.isNotEmpty()) {
+                if (h.id.isNotEmpty() && (canIsolate || canCommand)) {
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         IconButton({ menu = true }, enabled = !busy, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.MoreVert, "Device actions") }
                         DropdownMenu(menu, { menu = false }) {
-                            DropdownMenuItem({ Text(if (h.isolated) "Release isolation" else "Isolate device") }, { menu = false; onAction(if (h.isolated) "unisolate" else "isolate") })
-                            DropdownMenuItem({ Text("Add to rule group") }, { menu = false; onAction("group") })
-                            DropdownMenuItem({ Text("Update agent") }, { menu = false; onAction("update") })
-                            DropdownMenuItem({ Text("Restart agent") }, { menu = false; onAction("restart") })
-                            HorizontalDivider()
-                            DropdownMenuItem({ Text("Uninstall agent", color = MaterialTheme.colorScheme.error) }, { menu = false; onAction("uninstall") })
+                            if (canIsolate) DropdownMenuItem({ Text(if (h.isolated) "Release isolation" else "Isolate device") }, { menu = false; onAction(if (h.isolated) "unisolate" else "isolate") })
+                            if (canCommand) {
+                                DropdownMenuItem({ Text("Add to rule group") }, { menu = false; onAction("group") })
+                                DropdownMenuItem({ Text("Update agent") }, { menu = false; onAction("update") })
+                                DropdownMenuItem({ Text("Restart agent") }, { menu = false; onAction("restart") })
+                                HorizontalDivider()
+                                DropdownMenuItem({ Text("Uninstall agent", color = MaterialTheme.colorScheme.error) }, { menu = false; onAction("uninstall") })
+                            }
                         }
                     }
                 }

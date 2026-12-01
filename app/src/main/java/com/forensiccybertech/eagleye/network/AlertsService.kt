@@ -33,6 +33,8 @@ interface StatsService {
 
 interface VulnsService {
     @GET("api/v1/vulns/summary") suspend fun summary(): ResponseBody
+    @GET("api/v1/vulns/stats/timeline") suspend fun timeline(@Query("hostname") hostname: String? = null): ResponseBody
+    @GET("api/v1/vulns/stats/top-hosts") suspend fun topHosts(@Query("hostname") hostname: String? = null): ResponseBody
     @GET("api/v1/vulns/stats/top-cves") suspend fun topCves(@Query("hostname") hostname: String? = null): ResponseBody
     @GET("api/v1/vulns")
     suspend fun findings(
@@ -79,4 +81,11 @@ interface ActionsService {
 interface HostsService {
     @GET("api/v1/hosts") suspend fun hosts(): ResponseBody
     @GET("api/v1/hosts?format=csv") suspend fun hostsCsv(): ResponseBody
+}
+
+/** Console Settings and "Install Endpoint Agent" (all GET; the writes live in [IoaWriter]). */
+interface SettingsService {
+    @GET("api/v1/notifications/recipients") suspend fun recipients(@Query("tenant_id") tenantId: String): ResponseBody
+    @GET("api/v1/tenants/{tenant}/lr/settings") suspend fun liveResponse(@retrofit2.http.Path("tenant") tenant: String): ResponseBody
+    @GET("api/v1/install") suspend fun install(): ResponseBody
 }

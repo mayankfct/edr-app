@@ -1,5 +1,10 @@
 package com.forensiccybertech.eagleye.ui.more
 
+import com.forensiccybertech.eagleye.ui.components.EmptyState
+import com.forensiccybertech.eagleye.ui.components.ErrorState
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Usb
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
@@ -90,13 +95,17 @@ import kotlinx.coroutines.launch
 private const val PAGE = 25
 
 /** Mirrors the console's sidebar: Custom IOA (Rules, Rule Groups) and Endpoint Security (action logs). Rules and groups are editable; action logs are view-only. */
-private enum class Route(val title: String, val hint: String, val icon: ImageVector, val actionType: String? = null) {
+private enum class Route(val title: String, val hint: String, val icon: ImageVector, val actionType: String? = null,
+    val section: String = if (actionType != null) "ENDPOINT SECURITY" else "CUSTOM IOA") {
     Rules("Custom Rules", "Custom IOA detection rules", Icons.Filled.Rule),
     Groups("Rule Groups", "Custom IOA groups and assigned devices", Icons.Filled.FolderCopy),
     Quarantine("Quarantine Files", "Files quarantined by prevention", Icons.Filled.Inventory2, "quarantine_file"),
     Suspend("Suspend Process", "Processes suspended automatically", Icons.Filled.Pause, "suspend_process"),
     Kill("Kill Process", "Processes terminated automatically", Icons.Filled.Block, "kill_process"),
     Registry("Registry Deletions", "Registry values removed by prevention", Icons.Filled.Key, "delete_registry_value"),
+    Removable("Removable Device", "USB and device-control events", Icons.Filled.Usb, section = "ENDPOINT SECURITY"),
+    Settings("Settings", "Alert recipients and live-response consent", Icons.Filled.Settings, section = "SETTINGS"),
+    Install("Install Agent", "Customer ID and install steps", Icons.Filled.Download, section = "SETTINGS"),
 }
 
 @Composable
@@ -109,6 +118,9 @@ fun MoreTab(app: EagleEyeApp, onTitle: (String?) -> Unit) {
         r == null -> Menu { route = it.name }
         r == Route.Rules -> RulesScreen(app)
         r == Route.Groups -> GroupsScreen(app)
+        r == Route.Removable -> RemovableDevicesScreen(app)
+        r == Route.Settings -> SettingsScreen(app)
+        r == Route.Install -> InstallScreen(app)
         else -> ActionsScreen(app, r.actionType!!, r.title)
     }
 }
@@ -117,11 +129,11 @@ fun MoreTab(app: EagleEyeApp, onTitle: (String?) -> Unit) {
 private fun Menu(onPick: (Route) -> Unit) {
     val e = Eagle.colors
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(16.dp)) {
-        item { Section("CUSTOM IOA") }
-        items(Route.entries.filter { it.actionType == null }) { MenuRow(it) { onPick(it) } }
-        item { Section("ENDPOINT SECURITY") }
-        items(Route.entries.filter { it.actionType != null }) { MenuRow(it) { onPick(it) } }
-        item { Text("Rules and groups can be created, edited and deleted here. Endpoint action logs are view-only.",
+        Route.entries.groupBy { it.section }.forEach { (section, routes) ->
+            item { Section(section) }
+            items(routes) { MenuRow(it) { onPick(it) } }
+        }
+        item { Text("Changes you make here (rules, groups, recipients, device actions) are applied immediately and always ask for confirmation first.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp)) }
     }
 }
@@ -160,7 +172,7 @@ data class RulesUi(
 )
 
 /** Runs one write call; on success shows [done] and reloads, on failure keeps the dialog open with the server's message. */
-private suspend fun <T> writing(set: (busy: Boolean, error: String?, notice: String?) -> Unit, done: String, block: suspend () -> T): Boolean {
+internal suspend fun <T> writing(set: (busy: Boolean, error: String?, notice: String?) -> Unit, done: String, block: suspend () -> T): Boolean {
     set(true, null, null)
     return try { block(); set(false, null, done); true }
     catch (e: CancellationException) { throw e }
@@ -277,8 +289,10 @@ private fun RulesScreen(app: EagleEyeApp) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ creating = true }, Modifier.weight(1f)) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New rule") }
-                    OutlinedButton({ usb = true }, Modifier.weight(1f)) { Text("USB block") }
+                    if (app.can(Perm.CUSTOM_RULE_WRITE)) {
+                        Button({ creating = true }, Modifier.weight(1f)) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New rule") }
+                        OutlinedButton({ usb = true }, Modifier.weight(1f)) { Text("USB block") }
+                    }
                 }
             }
             item {
@@ -296,11 +310,11 @@ private fun RulesScreen(app: EagleEyeApp) {
                         listOf<Pair<String?, String>>(null to "All groups") + ui.groups.map { it.id to it.name }, vm::setGroup, active = ui.groupId != null)
                 }
             }
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
             if (!creating && editId == null) ui.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (ui.rules.isEmpty() && !ui.loading && ui.error == null) item { Text("No custom rules match the current filters.") }
+            if (ui.rules.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No custom rules match the current filters.") }
             items(ui.rules, key = { it.id }) { r ->
-                RuleCard(r, ui.details[r.id], ui.groups, ui.busy, onExpand = { id -> vm.loadDetail(id) },
+                RuleCard(r, ui.details[r.id], ui.groups, ui.busy, app.can(Perm.CUSTOM_RULE_UPDATE), app.can(Perm.CUSTOM_RULE_DELETE), onExpand = { id -> vm.loadDetail(id) },
                     onToggle = { vm.toggle(r) }, onEdit = { editId = r.id }, onDelete = { deleting = r }, onMove = { g -> vm.move(r, g) })
             }
             item { LoadMore(ui.rules.size < ui.total, ui.loadingMore, vm::loadMore) }
@@ -310,7 +324,7 @@ private fun RulesScreen(app: EagleEyeApp) {
 
 @Composable
 private fun RuleCard(
-    r: IoaRule, detail: IoaRule?, groups: List<RuleGroup>, busy: Boolean, onExpand: (String) -> Unit,
+    r: IoaRule, detail: IoaRule?, groups: List<RuleGroup>, busy: Boolean, canEdit: Boolean, canDelete: Boolean, onExpand: (String) -> Unit,
     onToggle: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, onMove: (String) -> Unit,
 ) {
     val e = Eagle.colors
@@ -344,10 +358,12 @@ private fun RuleCard(
                     if (d.exclusions.isNotEmpty()) LabeledBlock("Exclusions", d.exclusions.joinToString("\n"))
                     LabeledBlock("Rule ID", r.id)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onToggle, enabled = !busy) { Text(if (active) "Disable" else "Enable") }
-                        OutlinedButton(onEdit, enabled = !busy) { Icon(Icons.Filled.Edit, null, Modifier.size(16.dp)); Text("  Edit") }
-                        DropdownChip("Move to", "group", groups.filter { it.id !in d.groupIds }.map { it.id to it.name }, { it?.let(onMove) })
-                        TextButton(onDelete, enabled = !busy) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                        if (canEdit) {
+                            OutlinedButton(onToggle, enabled = !busy) { Text(if (active) "Disable" else "Enable") }
+                            OutlinedButton(onEdit, enabled = !busy) { Icon(Icons.Filled.Edit, null, Modifier.size(16.dp)); Text("  Edit") }
+                            DropdownChip("Move to", "group", groups.filter { it.id !in d.groupIds }.map { it.id to it.name }, { it?.let(onMove) })
+                        }
+                        if (canDelete) TextButton(onDelete, enabled = !busy) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
@@ -411,7 +427,7 @@ private fun GroupsScreen(app: EagleEyeApp) {
     }
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
-            item { Button({ editing = null; dialog = true }, Modifier.fillMaxWidth()) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New group") } }
+            if (app.can(Perm.CUSTOM_RULE_WRITE)) item { Button({ editing = null; dialog = true }, Modifier.fillMaxWidth()) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New group") } }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     KpiCard("Rule groups", fmt(ui.groups.size), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
@@ -419,15 +435,15 @@ private fun GroupsScreen(app: EagleEyeApp) {
                         footnote = "${fmt(ui.groups.sumOf { it.agentCount })} devices assigned")
                 }
             }
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (ui.groups.isEmpty() && !ui.loading && ui.error == null) item { Text("No rule groups.") }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
+            if (ui.groups.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No rule groups.") }
             items(ui.groups, key = { it.id }) { g ->
                 Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(g.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            IconButton({ editing = g; dialog = true }, enabled = !ui.busy) { Icon(Icons.Filled.Edit, "Edit group") }
-                            IconButton({ deleting = g }, enabled = !ui.busy) { Icon(Icons.Filled.Delete, "Delete group", tint = MaterialTheme.colorScheme.error) }
+                            if (app.can(Perm.CUSTOM_RULE_UPDATE)) IconButton({ editing = g; dialog = true }, enabled = !ui.busy) { Icon(Icons.Filled.Edit, "Edit group") }
+                            if (app.can(Perm.CUSTOM_RULE_DELETE)) IconButton({ deleting = g }, enabled = !ui.busy) { Icon(Icons.Filled.Delete, "Delete group", tint = MaterialTheme.colorScheme.error) }
                         }
                         if (g.description.isNotEmpty()) Text(g.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -464,6 +480,15 @@ class ActionsViewModel(private val app: EagleEyeApp, private val type: String) :
             refresh()
         }
     }
+    fun deleteLog(a: ActionLog) {
+        viewModelScope.launch {
+            val msg = try { app.api.writer.deleteActionLog(a.id, a.actionType.ifEmpty { type }); "Log entry removed" }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { (e as? WriteException)?.message ?: "Couldn't reach the server. Check your connection." }
+            _ui.value = _ui.value.copy(notice = msg)
+            refresh()
+        }
+    }
     fun setSeverity(v: String?) { _ui.value = _ui.value.copy(severity = v); refresh() }
     fun search(q: String) { _ui.value = _ui.value.copy(query = q.trim()); refresh() }
     fun refresh() = load(true)
@@ -493,7 +518,9 @@ private fun ActionsScreen(app: EagleEyeApp, type: String, title: String) {
     val e = Eagle.colors
     val ctx = LocalContext.current
     var restoring by remember { mutableStateOf<ActionLog?>(null) }
+    var removing by remember { mutableStateOf<ActionLog?>(null) }
     LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); vm.clearNotice() } }
+    removing?.let { a -> ConfirmDialog("Remove log entry", "Remove this entry from the action log? The action itself is not undone.", "Remove", { vm.deleteLog(a); removing = null }, { removing = null }) }
     restoring?.let { a ->
         ConfirmDialog("Restore file", "Put the quarantined file back on ${a.hostname}? Only do this if you are sure it is safe.", "Restore", { vm.restore(a); restoring = null }, { restoring = null })
     }
@@ -515,16 +542,16 @@ private fun ActionsScreen(app: EagleEyeApp, type: String, title: String) {
                         vm::setSeverity, active = ui.severity != null)
                 }
             }
-            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-            if (ui.actions.isEmpty() && !ui.loading && ui.error == null) item { Text("No records.") }
-            items(ui.actions, key = { it.id.ifEmpty { it.occurredAt + it.target } }) { a -> ActionCard(a, onRestore = if (type == "quarantine_file") ({ restoring = a }) else null) }
+            ui.error?.let { item { ErrorState(it, vm::refresh) } }
+            if (ui.actions.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No records.") }
+            items(ui.actions, key = { it.id.ifEmpty { it.occurredAt + it.target } }) { a -> ActionCard(a, onRestore = if (type == "quarantine_file") ({ restoring = a }) else null, onDelete = { removing = a }) }
             item { LoadMore(ui.actions.size < ui.total, ui.loadingMore, vm::loadMore) }
         }
     }
 }
 
 @Composable
-private fun ActionCard(a: ActionLog, onRestore: (() -> Unit)? = null) {
+private fun ActionCard(a: ActionLog, onRestore: (() -> Unit)? = null, onDelete: (() -> Unit)? = null) {
     val e = Eagle.colors
     val ok = a.status == "success"
     Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
@@ -540,7 +567,10 @@ private fun ActionCard(a: ActionLog, onRestore: (() -> Unit)? = null) {
             LabeledBlock("SHA-256", a.sha256)
             val meta = listOf(a.user.takeIf { it.isNotEmpty() }?.let { "User: $it" }, a.source.takeIf { it.isNotEmpty() }?.let { "Source: $it" }).filterNotNull().joinToString("   ")
             if (meta.isNotEmpty()) Text(meta, style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (onRestore != null && a.actionType == "quarantine_file") OutlinedButton(onRestore) { Text("Restore file") }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onRestore != null && a.actionType == "quarantine_file") OutlinedButton(onRestore) { Text("Restore file") }
+                if (onDelete != null) TextButton(onDelete) { Text("Remove entry", color = MaterialTheme.colorScheme.error) }
+            }
         }
     }
 }
