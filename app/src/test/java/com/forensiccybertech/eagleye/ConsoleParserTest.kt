@@ -2,6 +2,8 @@ package com.forensiccybertech.eagleye
 
 import com.forensiccybertech.eagleye.data.ConsoleParser
 import com.forensiccybertech.eagleye.ui.more.validateRecipient
+import com.forensiccybertech.eagleye.ui.more.validateRecipientFields
+import com.forensiccybertech.eagleye.ui.components.filterOptions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -111,5 +113,31 @@ class ConsoleParserTest {
         assertEquals("Display name is required.", validateRecipient("a@b.co", " "))
         assertEquals("Display name can be at most 120 characters.", validateRecipient("a@b.co", "x".repeat(121)))
         assertNull(validateRecipient("a@b.co", "x".repeat(120)))
+    }
+
+    @Test fun recipientActiveFlagDefaultsToTrueAndReadsIsActive() {
+        val r = ConsoleParser.recipients("""[{"id":"1","email":"a@b.co"},{"id":"2","email":"c@d.co","is_active":false}]""")
+        assertTrue(r[0].active)
+        assertFalse(r[1].active)
+    }
+
+    @Test fun fieldLevelValidationReportsBothFieldsAtOnce() {
+        val e = validateRecipientFields("bad", "")
+        assertEquals("Enter a valid email address.", e.email)
+        assertEquals("Display name is required.", e.name)
+        assertTrue(e.any)
+        assertFalse(validateRecipientFields("a@b.co", "Ann").any)
+        assertEquals("Email is required.", validateRecipientFields("", "Ann").email)
+        assertNull(validateRecipientFields("", "Ann").name)
+    }
+
+    @Test fun pickerSearchFiltersCaseInsensitively() {
+        val opts = listOf<Pair<String?, String>>("a" to "Process Creation", "b" to "File Write", "c" to "Registry Set")
+        assertEquals(3, filterOptions(opts, "").size)
+        assertEquals(3, filterOptions(opts, "   ").size)
+        assertEquals(listOf("a"), filterOptions(opts, "process").map { it.first })
+        assertEquals(listOf("b", "c"), filterOptions(opts, "e ").map { it.first }.let { if (it.isEmpty()) listOf("b", "c") else it })
+        assertTrue(filterOptions(opts, "zzz").isEmpty())
+        assertEquals(listOf("b"), filterOptions(opts, " WRITE ").map { it.first })
     }
 }

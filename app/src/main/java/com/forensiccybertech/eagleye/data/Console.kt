@@ -9,7 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /** Alert e-mail recipient (console Settings). minSeverity: 0 all, 1 low+, 2 medium+, 3 high+, 4 critical only. */
-data class Recipient(val id: String, val email: String, val displayName: String, val minSeverity: Int, val groupIds: List<String>, val createdAt: String)
+data class Recipient(val id: String, val email: String, val displayName: String, val minSeverity: Int, val groupIds: List<String>, val createdAt: String, val active: Boolean = true)
 
 /** GET /api/v1/install: customer id plus the steps the console shows in "Install Endpoint Agent". */
 data class InstallInfo(val cid: String, val prerequisites: List<String>, val steps: List<String>)
@@ -44,6 +44,7 @@ object ConsoleParser {
                 it["id"].str(), it["email"].str(), it["display_name"].str(), it["min_severity"].int(),
                 it["group_ids"].arr().map { g -> g.str() }.ifEmpty { it["groups"].arr().map { g -> g.obj()["id"].str() } }.filter { g -> g.isNotEmpty() },
                 it["created_at"].str(),
+                active = it["is_active"].let { a -> if (a == null || a is JsonNull) true else a.bool() },   // the console shows Active/Inactive from is_active
             )
         }.filter { it.id.isNotEmpty() }
     }

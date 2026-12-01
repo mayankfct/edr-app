@@ -1,5 +1,9 @@
 package com.forensiccybertech.eagleye.ui.more
 
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.ImeAction
+import com.forensiccybertech.eagleye.ui.components.MultiPickerField
+import com.forensiccybertech.eagleye.ui.components.AppTextField
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -93,18 +97,22 @@ fun ConfirmDialog(title: String, message: String, confirmLabel: String, onConfir
 fun GroupDialog(initial: RuleGroup?, busy: Boolean, error: String?, onSave: (name: String, description: String) -> Unit, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(initial?.name.orEmpty()) }
     var desc by remember { mutableStateOf(initial?.description.orEmpty()) }
+    var nameError by remember { mutableStateOf<String?>(null) }
+    fun submit() { if (name.isBlank()) nameError = "Group name is required." else onSave(name.trim(), desc.trim()) }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (initial == null) "New rule group" else "Edit rule group") },
+        title = { Text(if (initial == null) "Add Rule Group" else "Edit Rule Group") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text("Group name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(desc, { desc = it }, label = { Text("Description (optional)") }, minLines = 2, modifier = Modifier.fillMaxWidth())
+                AppTextField(name, { name = it; nameError = null }, "Group name *", Modifier.fillMaxWidth(), placeholder = "e.g. Finance Team", error = nameError,
+                    capitalization = KeyboardCapitalization.Words, enabled = !busy)
+                AppTextField(desc, { desc = it }, "Description", Modifier.fillMaxWidth(), placeholder = "Describe which agents belong in this group…",
+                    singleLine = false, minLines = 3, imeAction = ImeAction.Default, enabled = !busy)
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
-            TextButton({ onSave(name.trim(), desc.trim()) }, enabled = !busy && name.isNotBlank()) {
+            TextButton({ submit() }, enabled = !busy) {
                 if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Save")
             }
         },
@@ -118,18 +126,21 @@ fun GroupDialog(initial: RuleGroup?, busy: Boolean, error: String?, onSave: (nam
 @Composable
 private fun TagInput(label: String, hint: String, tags: List<String>, onChange: (List<String>) -> Unit) {
     var text by remember { mutableStateOf("") }
+    var dup by remember { mutableStateOf<String?>(null) }
     fun add() {
         val v = text.trim()
-        if (v.isNotEmpty() && v !in tags) onChange(tags + v)
-        text = ""
+        when {
+            v.isEmpty() -> {}
+            v in tags -> dup = "\"$v\" is already in the list."
+            else -> { onChange(tags + v); text = ""; dup = null }
+        }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
         Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(text, { text = it }, placeholder = { Text("Type a serial, then Add") }, singleLine = true, textStyle = MonoSmall, modifier = Modifier.weight(1f),
-                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { add() }))
+            AppTextField(text, { text = it; dup = null }, "Serial number", Modifier.weight(1f), placeholder = "Type a serial, then Add", error = dup,
+                capitalization = KeyboardCapitalization.Characters, autoCorrect = false, mono = true, imeAction = ImeAction.Done, onImeAction = { add() })
             OutlinedButton({ add() }, enabled = text.isNotBlank()) { Text("Add") }
         }
         if (tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -226,6 +237,7 @@ fun RuleEditorDialog(
     var fieldsError by remember { mutableStateOf<String?>(null) }
     var checking by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
+    var errors by remember { mutableStateOf<Map<String, String>>(emptyMap()) }   // inline errors: title, eventType, severity, conditions, field:<key>
     var newGroup by remember { mutableStateOf("") }
     var creatingGroup by remember { mutableStateOf(false) }
     var reloadFields by remember { mutableStateOf(0) }
@@ -242,21 +254,24 @@ fun RuleEditorDialog(
 
     fun save() {
         localError = null
-        when {
-            title.isBlank() -> { localError = "Rule name is required."; return }
-            eventType.isBlank() -> { localError = "Event type is required."; return }
-            severity.isBlank() -> { localError = "Severity is required."; return }
-        }
+        val found = mutableMapOf<String, String>()
+        if (title.isBlank()) found["title"] = "Rule name is required."
+        if (eventType.isBlank()) found["eventType"] = "Event type is required."
+        if (severity.isBlank()) found["severity"] = "Severity is required."
         val filled = fields.filter { values[it.key].orEmpty().isNotBlank() }
-        if (fields.isNotEmpty() && filled.isEmpty()) { localError = "At least one detection condition field is required."; return }
+        if (eventType.isNotBlank() && fields.isNotEmpty() && filled.isEmpty()) found["conditions"] = "Fill in at least one detection condition."
+        if (found.isNotEmpty()) { errors = found; return }
+        errors = emptyMap()
         scope.launch {
             checking = true
+            val bad = mutableMapOf<String, String>()
             for (f in filled) {
                 val rx = values[f.key].orEmpty().trim()
                 val ok = validateRegex(rx) ?: runCatching { Regex(rx) }.isSuccess   // server says valid/invalid; if unreachable, check locally
-                if (!ok) { localError = "Invalid regex in \"${f.label}\". Fix it before saving."; checking = false; return@launch }
+                if (!ok) bad["field:${f.key}"] = "Not a valid regular expression."
             }
             checking = false
+            if (bad.isNotEmpty()) { errors = bad; return@launch }
             onSave(RuleInput(title.trim(), desc.trim(), eventType, severity, if (active) "active" else "disable", groupIds.toList(),
                 filled.map { FieldRegex(it.key, values[it.key].orEmpty().trim()) }))
         }
@@ -275,23 +290,31 @@ fun RuleEditorDialog(
                     IconButton(onDismiss, enabled = !working) { Icon(Icons.Filled.Close, "Close") }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(title, { title = it }, label = { Text("Rule Name *") }, placeholder = { Text("e.g. Suspicious PowerShell Execution") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(desc, { desc = it }, label = { Text("Description") }, placeholder = { Text("Describe what this rule detects…") }, minLines = 3, modifier = Modifier.fillMaxWidth())
+                    AppTextField(title, { title = it; errors = errors - "title" }, "Rule Name *", Modifier.fillMaxWidth(), placeholder = "e.g. Suspicious PowerShell Execution",
+                        error = errors["title"], capitalization = KeyboardCapitalization.Sentences, enabled = !working)
+                    AppTextField(desc, { desc = it }, "Description", Modifier.fillMaxWidth(), placeholder = "Describe what this rule detects…",
+                        singleLine = false, minLines = 3, imeAction = ImeAction.Default, enabled = !working)
 
                     if (eventTypes.isEmpty()) Text("Loading event types…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     PickerField("Event Type *", eventTypes.firstOrNull { it.key == eventType }?.label ?: eventType.ifEmpty { "Select event type" },
-                        eventTypes.map { it.key to it.label }, { v -> if (v != null && v != eventType) { eventType = v; values = emptyMap() } }, Modifier.fillMaxWidth())
-                    PickerField("Severity *", SEVERITIES.firstOrNull { it.first == severity }?.second ?: "Select severity", SEVERITIES, { it?.let { v -> severity = v } }, Modifier.fillMaxWidth())
+                        eventTypes.map { it.key to it.label }, { v -> if (v != null && v != eventType) { eventType = v; values = emptyMap(); errors = errors - "eventType" - "conditions" } }, Modifier.fillMaxWidth(), error = errors["eventType"])
+                    PickerField("Severity *", SEVERITIES.firstOrNull { it.first == severity }?.second ?: "Select severity", SEVERITIES, { it?.let { v -> severity = v; errors = errors - "severity" } }, Modifier.fillMaxWidth(), error = errors["severity"])
                     PickerField("Status *", if (active) "Active" else "Disable", listOf<Pair<String?, String>>("active" to "Active", "disable" to "Disable"), { active = it == "active" }, Modifier.fillMaxWidth())
 
-                    GroupMultiSelect(groups, groupIds, { groupIds = it })
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(newGroup, { newGroup = it }, placeholder = { Text("Or create a new group") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedButton({
-                            val n = newGroup.trim()
-                            creatingGroup = true
-                            onCreateGroup(n) { id -> creatingGroup = false; if (id != null) { groupIds = groupIds + id; newGroup = "" } }
-                        }, enabled = newGroup.isNotBlank() && !creatingGroup) { if (creatingGroup) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Create") }
+                    MultiPickerField("Groups", if (groupIds.isEmpty()) "All groups (tenant-wide)" else groups.filter { it.id in groupIds }.joinToString { it.name }.ifEmpty { "${groupIds.size} selected" },
+                        groups.map { it.id to it.name }, groupIds, { groupIds = it }, Modifier.fillMaxWidth(), emptyText = "No groups yet. Create one below.")
+                    fun createGroupNow() {
+                        val n = newGroup.trim()
+                        if (n.isEmpty() || creatingGroup) return
+                        creatingGroup = true
+                        onCreateGroup(n) { id -> creatingGroup = false; if (id != null) { groupIds = groupIds + id; newGroup = "" } }
+                    }
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppTextField(newGroup, { newGroup = it }, "Or create a new group", Modifier.weight(1f), placeholder = "New group name",
+                            capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done, onImeAction = { createGroupNow() }, enabled = !creatingGroup)
+                        OutlinedButton({ createGroupNow() }, Modifier.padding(top = 8.dp), enabled = newGroup.isNotBlank() && !creatingGroup) {
+                            if (creatingGroup) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Create")
+                        }
                     }
 
                     if (eventType.isNotBlank()) {
@@ -302,11 +325,14 @@ fun RuleEditorDialog(
                             }
                             fieldsError != null -> ErrorState(fieldsError!!, { reloadFields++ })
                             fields.isEmpty() -> Text("No configurable fields for this event type.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            else -> fields.forEach { f ->
-                                OutlinedTextField(values[f.key].orEmpty(), { v -> values = values + (f.key to v); localError = null },
-                                    label = { Text(f.label) }, placeholder = { if (f.placeholder.isNotEmpty()) Text(f.placeholder) },
-                                    supportingText = { if (f.hint.isNotEmpty()) Text(f.hint) },
-                                    singleLine = true, textStyle = MonoSmall, modifier = Modifier.fillMaxWidth())
+                            else -> {
+                                errors["conditions"]?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                                fields.forEachIndexed { i, f ->
+                                    AppTextField(values[f.key].orEmpty(), { v -> values = values + (f.key to v); errors = errors - "field:${f.key}" - "conditions" }, f.label, Modifier.fillMaxWidth(),
+                                        placeholder = f.placeholder.ifEmpty { null }, helper = f.hint.ifEmpty { null }, error = errors["field:${f.key}"],
+                                        capitalization = KeyboardCapitalization.None, autoCorrect = false, mono = true,
+                                        imeAction = if (i == fields.lastIndex) ImeAction.Done else ImeAction.Next, enabled = !working)
+                                }
                             }
                         }
                     }
@@ -319,34 +345,6 @@ fun RuleEditorDialog(
                         else Text(if (initial == null) "Create Rule" else "Save Changes")
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Multi-select of rule groups. Empty selection = tenant-wide, as in the console. */
-@Composable
-private fun GroupMultiSelect(groups: List<RuleGroup>, selected: Set<String>, onChange: (Set<String>) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val label = when {
-        selected.isEmpty() -> "All groups (tenant-wide)"
-        else -> groups.filter { it.id in selected }.joinToString { it.name }.ifEmpty { "${selected.size} selected" }
-    }
-    Box {
-        OutlinedButton({ open = true }, Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f)) {
-                Text("Groups", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            Icon(Icons.Filled.ArrowDropDown, null)
-        }
-        DropdownMenu(open, { open = false }) {
-            if (groups.isEmpty()) DropdownMenuItem({ Text("No groups yet. Create one below.") }, { open = false })
-            DropdownMenuItem({ Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(selected.size == groups.size && groups.isNotEmpty(), null); Text("Select all") } },
-                { onChange(if (selected.size == groups.size) emptySet() else groups.map { it.id }.toSet()) })
-            groups.forEach { g ->
-                DropdownMenuItem({ Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(g.id in selected, null); Text(g.name) } },
-                    { onChange(if (g.id in selected) selected - g.id else selected + g.id) })
             }
         }
     }
@@ -400,8 +398,8 @@ fun AssignDevicesDialog(app: EagleEyeApp, group: RuleGroup, onChanged: () -> Uni
                     }
                     IconButton(onDismiss, enabled = busy == null) { Icon(Icons.Filled.Close, "Close") }
                 }
-                OutlinedTextField(query, { query = it }, placeholder = { Text("Search devices…") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+                AppTextField(query, { query = it }, "Search devices", Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    placeholder = "Hostname, user or IP", capitalization = KeyboardCapitalization.None, autoCorrect = false, imeAction = ImeAction.Search)
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("${selected.size} selected · ${assigned.size} already in group", Modifier.weight(1f), style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val allShown = shown.isNotEmpty() && shown.all { it.id in selected }

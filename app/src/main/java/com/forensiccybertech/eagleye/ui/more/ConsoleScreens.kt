@@ -1,5 +1,19 @@
 package com.forensiccybertech.eagleye.ui.more
 
+import com.forensiccybertech.eagleye.data.IoaParser
+import com.forensiccybertech.eagleye.data.RuleGroup
+import com.forensiccybertech.eagleye.ui.components.MultiPickerField
+import com.forensiccybertech.eagleye.ui.components.AppTextField
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import com.forensiccybertech.eagleye.ui.components.AutoRefresh
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
@@ -256,53 +270,83 @@ private fun InfoList(title: String, lines: List<String>, color: androidx.compose
 
 // ───────────────────────── Settings: alert recipients and live-response consent ─────────────────────────
 
-private val MIN_SEVERITIES = listOf(0 to "All severities", 1 to "Low & above", 2 to "Medium & above", 3 to "High & above", 4 to "Critical only")
+/** Min-severity levels exactly as the console offers them (value sent to the server, label, accent color). */
+private data class SevOption(val value: Int, val label: String, val short: String, val color: Color)
+private val SEV_OPTIONS = listOf(
+    SevOption(0, "All Severities", "All", Color(0xFF818CF8)),
+    SevOption(1, "Low & above", "Low+", Color(0xFF4ADE80)),
+    SevOption(2, "Medium & above", "Medium+", Color(0xFFFBBF24)),
+    SevOption(3, "High & above", "High+", Color(0xFFF97316)),
+    SevOption(4, "Critical only", "Critical", Color(0xFFF43F5E)),
+)
 private val EMAIL = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 
-/** Same rules as the console's form: valid e-mail, display name required and at most 120 characters. Returns an error or null. */
-fun validateRecipient(email: String, name: String): String? = when {
-    email.isBlank() -> "Email is required."
-    !EMAIL.matches(email.trim()) -> "Enter a valid email address."
-    name.isBlank() -> "Display name is required."
-    name.trim().length > 120 -> "Display name can be at most 120 characters."
-    else -> null
-}
+/** Per-field errors, same rules as the console's form: valid e-mail, display name required and at most 120 characters. */
+data class RecipientErrors(val email: String? = null, val name: String? = null) { val any get() = email != null || name != null }
+
+fun validateRecipientFields(email: String, name: String) = RecipientErrors(
+    email = when { email.isBlank() -> "Email is required."; !EMAIL.matches(email.trim()) -> "Enter a valid email address."; else -> null },
+    name = when { name.isBlank() -> "Display name is required."; name.trim().length > 120 -> "Display name can be at most 120 characters."; else -> null },
+)
+
+/** First error only (used where a single message is enough, and by tests). */
+fun validateRecipient(email: String, name: String): String? = validateRecipientFields(email, name).let { it.email ?: it.name }
 
 data class SettingsUi(
-    val recipients: List<Recipient> = emptyList(), val tenant: String? = null, val consent: Boolean? = null,
-    val loading: Boolean = true, val error: String? = null, val busy: Boolean = false, val actionError: String? = null, val notice: String? = null,
+    val recipients: List<Recipient> = emptyList(), val tenant: String? = null, val consent: Boolean? = null, val groups: List<RuleGroup> = emptyList(),
+    val loading: Boolean = true, val tenantError: String? = null, val recipientsError: String? = null, val consentError: String? = null,
+    val busy: Boolean = false, val actionError: String? = null, val notice: String? = null, val lastAdded: String? = null,
 )
 
 class SettingsViewModel(private val app: EagleEyeApp) : ViewModel() {
     private val _ui = MutableStateFlow(SettingsUi())
     val ui: StateFlow<SettingsUi> = _ui
+    private var job: kotlinx.coroutines.Job? = null
     init { refresh() }
 
     private fun mark(busy: Boolean, error: String?, notice: String?) { _ui.value = _ui.value.copy(busy = busy, actionError = error, notice = notice) }
     fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
     fun clearError() { _ui.value = _ui.value.copy(actionError = null) }
+    fun resetAdded() { _ui.value = _ui.value.copy(lastAdded = null) }
 
+    /** Each section loads and fails on its own, so one broken call never hides the rest of the page. */
     fun refresh() {
-        viewModelScope.launch {
-            _ui.value = _ui.value.copy(loading = true, error = null)
+        job?.cancel()
+        job = viewModelScope.launch {
+            _ui.value = _ui.value.copy(loading = true)
+            val tenant = app.api.writer.tenantId()
+            if (tenant == null) {
+                _ui.value = _ui.value.copy(loading = false, tenant = null,
+                    tenantError = "Couldn't determine your tenant. Check your connection or sign in again.")
+                return@launch
+            }
+            _ui.value = _ui.value.copy(tenant = tenant, tenantError = null)
+            runCatching { IoaParser.groups(app.api.ioa.groups().use { it.string() }) }.getOrNull()?.let { _ui.value = _ui.value.copy(groups = it) }
             try {
-                val tenant = app.api.writer.tenantId() ?: throw WriteException(0, "Couldn't determine your tenant. Sign in again.")
-                val recipients = ConsoleParser.recipients(app.api.settings.recipients(tenant).use { it.string() })
-                val consent = runCatching { ConsoleParser.requireConsent(app.api.settings.liveResponse(tenant).use { it.string() }) }.getOrNull()
-                _ui.value = _ui.value.copy(recipients = recipients, tenant = tenant, consent = consent, loading = false)
+                _ui.value = _ui.value.copy(recipients = ConsoleParser.recipients(app.api.settings.recipients(tenant).use { it.string() }), recipientsError = null)
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { _ui.value = _ui.value.copy(loading = false, error = (e as? WriteException)?.message ?: errorMessage(e)) }
+            catch (e: Exception) { _ui.value = _ui.value.copy(recipientsError = errorMessage(e)) }
+            try {
+                _ui.value = _ui.value.copy(consent = ConsoleParser.requireConsent(app.api.settings.liveResponse(tenant).use { it.string() }), consentError = null)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _ui.value = _ui.value.copy(consentError = errorMessage(e)) }
+            _ui.value = _ui.value.copy(loading = false)
         }
     }
 
-    fun save(existing: Recipient?, email: String, name: String, minSeverity: Int, onDone: () -> Unit) {
+    fun add(email: String, name: String, minSeverity: Int) {
         val tenant = _ui.value.tenant ?: return
         viewModelScope.launch {
-            val ok = writing(::mark, if (existing == null) "Recipient added" else "Recipient updated") {
-                if (existing == null) app.api.writer.addRecipient(tenant, email, name, minSeverity)
-                else app.api.writer.updateRecipient(existing.id, tenant, email, name, minSeverity, existing.groupIds)
+            if (writing(::mark, "Recipient added") { app.api.writer.addRecipient(tenant, email, name, minSeverity) }) {
+                _ui.value = _ui.value.copy(lastAdded = email); refresh()
             }
-            if (ok) { refresh(); onDone() }
+        }
+    }
+
+    fun update(existing: Recipient, email: String, name: String, minSeverity: Int, groupIds: List<String>, onDone: () -> Unit) {
+        val tenant = _ui.value.tenant ?: return
+        viewModelScope.launch {
+            if (writing(::mark, "Recipient updated") { app.api.writer.updateRecipient(existing.id, tenant, email, name, minSeverity, groupIds) }) { refresh(); onDone() }
         }
     }
 
@@ -311,9 +355,35 @@ class SettingsViewModel(private val app: EagleEyeApp) : ViewModel() {
     fun setConsent(required: Boolean) {
         val tenant = _ui.value.tenant ?: return
         viewModelScope.launch {
-            if (writing(::mark, if (required) "Consent is now required" else "Consent is no longer required") { app.api.writer.setLiveResponseConsent(tenant, required) })
+            if (writing(::mark, if (required) "User consent is now required" else "User consent is no longer required") { app.api.writer.setLiveResponseConsent(tenant, required) })
                 _ui.value = _ui.value.copy(consent = required)
         }
+    }
+}
+
+/** Selectable severity pills (colored like the console). */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun SeverityPills(selected: Int, onSelect: (Int) -> Unit, enabled: Boolean) {
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SEV_OPTIONS.forEach { o ->
+            val on = o.value == selected
+            Text(
+                (if (on) "✓ " else "") + o.label, color = if (on) o.color else MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelLarge, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(if (on) o.color.copy(alpha = 0.15f) else Color.Transparent)
+                    .border(1.dp, if (on) o.color.copy(alpha = 0.5f) else Eagle.colors.border, RoundedCornerShape(50))
+                    .clickable(enabled = enabled) { onSelect(o.value) }.padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(title: String, subtitle: String? = null) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+        subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -324,17 +394,27 @@ fun SettingsScreen(app: EagleEyeApp) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val ctx = LocalContext.current
     val e = Eagle.colors
-    var dialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Recipient?>(null) }
     var deleting by remember { mutableStateOf<Recipient?>(null) }
     var consentAsk by remember { mutableStateOf<Boolean?>(null) }
-    AutoRefresh(enabled = !dialog && deleting == null && consentAsk == null && !ui.busy) { vm.refresh() }
+    // add form state lives here so a refresh never wipes what the user is typing
+    var newEmail by rememberSaveable { mutableStateOf("") }
+    var newName by rememberSaveable { mutableStateOf("") }
+    var newSev by rememberSaveable { mutableIntStateOf(0) }
+    var addErrors by remember { mutableStateOf(RecipientErrors()) }
+    val typing = newEmail.isNotEmpty() || newName.isNotEmpty()
+    AutoRefresh(enabled = editing == null && deleting == null && consentAsk == null && !ui.busy && !typing) { vm.refresh() }
     val canWrite = app.can(Perm.NOTIFICATION_WRITE)
     val canDelete = app.can(Perm.NOTIFICATION_DELETE)
     val canSetting = app.can(Perm.SETTING_WRITE)
     LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.clearNotice() } }
-    if (dialog) RecipientDialog(editing, ui.busy, ui.actionError, { em, n, s -> vm.save(editing, em, n, s) { dialog = false; editing = null } }, { dialog = false; editing = null; vm.clearError() })
-    deleting?.let { r -> ConfirmDialog("Remove recipient", "Stop sending alert e-mails to ${r.displayName.ifEmpty { r.email }}?", "Remove", { vm.delete(r); deleting = null }, { deleting = null }) }
+    LaunchedEffect(ui.lastAdded) { if (ui.lastAdded != null) { newEmail = ""; newName = ""; newSev = 0; addErrors = RecipientErrors() } }
+
+    editing?.let { r ->
+        RecipientEditDialog(r, ui.groups, ui.busy, ui.actionError,
+            { em, n, s, g -> vm.update(r, em, n, s, g) { editing = null } }, { editing = null; vm.clearError() })
+    }
+    deleting?.let { r -> ConfirmDialog("Remove recipient", "Stop sending alert e-mails to ${r.displayName.ifEmpty { r.email }}? This cannot be undone.", "Remove", { vm.delete(r); deleting = null }, { deleting = null }) }
     consentAsk?.let { want ->
         ConfirmDialog(if (want) "Require consent" else "Don't require consent",
             if (want) "Users must approve before an analyst starts a live-response session on their device." else "Analysts will be able to start live-response sessions without asking the user first.",
@@ -343,37 +423,81 @@ fun SettingsScreen(app: EagleEyeApp) {
 
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
-            ui.error?.let { item { ErrorState(it, vm::refresh) } }
-            if (ui.error == null) {
-                item {
-                    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
-                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ui.tenantError?.let { item { ErrorState(it, vm::refresh) } }
+
+            item { SectionHeader("REAL-TIME RESPONSE") }
+            item {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Live response consent", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                Text("Ask the device user before an analyst opens a remote session.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Require user consent", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text("When on, the endpoint user must approve before a Live Response terminal session starts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             val c = ui.consent
-                            if (c == null) Text("Unavailable", style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            else Switch(c, { consentAsk = it }, enabled = canSetting && !ui.busy)
+                            when {
+                                c == null && ui.loading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                c == null -> Text("—", style = MonoSmall)
+                                canSetting -> Switch(c, { consentAsk = it }, enabled = !ui.busy)
+                                else -> Text(if (c) "On" else "Off", fontWeight = FontWeight.Bold)   // read-only for users without setting-write
+                            }
+                        }
+                        ui.consentError?.let { Text("Couldn't load this setting: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall); TextButton(vm::refresh) { Text("Try again") } }
+                        if (!canSetting && ui.consent != null) Text("Only administrators can change this.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+
+            item { SectionHeader("ALERT EMAIL RECIPIENTS", "People who receive alert e-mails. Pick the lowest severity each person should hear about.") }
+            if (canWrite && ui.tenantError == null) item {
+                Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
+                    val added = ui.lastAdded
+                    if (added != null) Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(Icons.Filled.CheckCircle, null, tint = e.low.fg, modifier = Modifier.size(32.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Recipient added", fontWeight = FontWeight.Bold)
+                            Text("$added will now receive alert digests.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        TextButton(vm::resetAdded) { Text("Add another") }
+                    } else Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AppTextField(newEmail, { newEmail = it; addErrors = addErrors.copy(email = null); vm.clearError() }, "Recipient email *", Modifier.fillMaxWidth(), placeholder = "soc@acme.com",
+                            error = addErrors.email, keyboardType = KeyboardType.Email, capitalization = KeyboardCapitalization.None, enabled = !ui.busy)
+                        AppTextField(newName, { newName = it; addErrors = addErrors.copy(name = null) }, "Display name *", Modifier.fillMaxWidth(), placeholder = "SOC Team",
+                            error = addErrors.name, capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done, maxLength = 120, enabled = !ui.busy,
+                            onImeAction = { })
+                        Text("Minimum severity", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        SeverityPills(newSev, { newSev = it }, !ui.busy)
+                        ui.actionError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                        Button({
+                            addErrors = validateRecipientFields(newEmail, newName)
+                            if (!addErrors.any) vm.add(newEmail.trim(), newName.trim(), newSev)
+                        }, enabled = !ui.busy && ui.tenant != null, modifier = Modifier.fillMaxWidth()) {
+                            if (ui.busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            else { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  Add Recipient") }
                         }
                     }
                 }
-                item {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("ALERT E-MAIL RECIPIENTS", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        if (canWrite) Button({ editing = null; dialog = true }, enabled = ui.tenant != null) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  Add") }
-                    }
-                }
-                if (ui.recipients.isEmpty() && !ui.loading) item { EmptyState("No recipients yet. Add someone to e-mail them new alerts.") }
+            }
+
+            ui.recipientsError?.let { item { ErrorState(it, vm::refresh) } }
+            if (ui.recipientsError == null && ui.tenantError == null) {
+                item { Text("${ui.recipients.size} recipient${if (ui.recipients.size == 1) "" else "s"}", style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                if (ui.recipients.isEmpty() && !ui.loading) item { EmptyState("No recipients yet. Add one using the form above.") }
                 items(ui.recipients, key = { it.id }) { r ->
+                    val sev = SEV_OPTIONS.firstOrNull { it.value == r.minSeverity }
                     Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
                         Row(Modifier.padding(start = 14.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(r.displayName.ifEmpty { r.email }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(r.email, style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                MonoPill((MIN_SEVERITIES.firstOrNull { it.first == r.minSeverity }?.second ?: "All severities").uppercase())
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TagChip(sev?.label ?: "Unknown", sev?.color ?: e.info.fg)
+                                    TagChip(if (r.active) "Active" else "Inactive", if (r.active) e.low.fg else e.info.fg)
+                                    r.groupIds.mapNotNull { id -> ui.groups.firstOrNull { it.id == id }?.name }.forEach { MonoPill(it, MaterialTheme.colorScheme.secondary) }
+                                }
+                                if (r.createdAt.isNotEmpty()) Text("Added ${r.createdAt.take(10)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (canWrite) IconButton({ editing = r; dialog = true }, enabled = !ui.busy) { Icon(Icons.Filled.Edit, "Edit recipient") }
+                            if (canWrite) IconButton({ editing = r }, enabled = !ui.busy) { Icon(Icons.Filled.Edit, "Edit recipient") }
                             if (canDelete) IconButton({ deleting = r }, enabled = !ui.busy) { Icon(Icons.Filled.Delete, "Remove recipient", tint = MaterialTheme.colorScheme.error) }
                         }
                     }
@@ -383,27 +507,39 @@ fun SettingsScreen(app: EagleEyeApp) {
     }
 }
 
+/** Edit sheet: e-mail, display name, minimum severity and the rule groups this person is notified about (none = all groups). */
 @Composable
-private fun RecipientDialog(initial: Recipient?, busy: Boolean, error: String?, onSave: (String, String, Int) -> Unit, onDismiss: () -> Unit) {
-    var email by remember { mutableStateOf(initial?.email.orEmpty()) }
-    var name by remember { mutableStateOf(initial?.displayName.orEmpty()) }
-    var sev by remember { mutableIntStateOf(initial?.minSeverity ?: 0) }
-    var local by remember { mutableStateOf<String?>(null) }
+private fun RecipientEditDialog(
+    initial: Recipient, groups: List<RuleGroup>, busy: Boolean, error: String?,
+    onSave: (String, String, Int, List<String>) -> Unit, onDismiss: () -> Unit,
+) {
+    var email by remember { mutableStateOf(initial.email) }
+    var name by remember { mutableStateOf(initial.displayName) }
+    var sev by remember { mutableIntStateOf(initial.minSeverity) }
+    var groupIds by remember { mutableStateOf(initial.groupIds.toSet()) }
+    var errors by remember { mutableStateOf(RecipientErrors()) }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (initial == null) "Add recipient" else "Edit recipient") },
+        title = { Text("Edit Recipient") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(email, { email = it; local = null }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(name, { name = it; local = null }, label = { Text("Display name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                PickerField("Notify for", MIN_SEVERITIES.first { it.first == sev }.second, MIN_SEVERITIES.map { it.first.toString() to it.second }, { it?.toIntOrNull()?.let { v -> sev = v } }, Modifier.fillMaxWidth())
-                (local ?: error)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                AppTextField(email, { email = it; errors = errors.copy(email = null) }, "Recipient email *", Modifier.fillMaxWidth(), error = errors.email,
+                    keyboardType = KeyboardType.Email, capitalization = KeyboardCapitalization.None, enabled = !busy)
+                AppTextField(name, { name = it; errors = errors.copy(name = null) }, "Display name *", Modifier.fillMaxWidth(), error = errors.name,
+                    capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Done, maxLength = 120, enabled = !busy)
+                Text("Minimum severity", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                SeverityPills(sev, { sev = it }, !busy)
+                MultiPickerField("Rule groups", if (groupIds.isEmpty()) "All groups" else groups.filter { it.id in groupIds }.joinToString { it.name }.ifEmpty { "${groupIds.size} selected" },
+                    groups.map { it.id to it.name }, groupIds, { groupIds = it }, Modifier.fillMaxWidth(), emptyText = "No rule groups yet.")
+                Text("None selected means this person is notified for all groups.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
-            TextButton({ local = validateRecipient(email, name); if (local == null) onSave(email.trim(), name.trim(), sev) }, enabled = !busy) {
-                if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Save")
-            }
+            TextButton({
+                errors = validateRecipientFields(email, name)
+                if (!errors.any) onSave(email.trim(), name.trim(), sev, groupIds.toList())
+            }, enabled = !busy) { if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Save Changes") }
         },
         dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("Cancel") } },
     )

@@ -1,5 +1,7 @@
 package com.forensiccybertech.eagleye.ui.login
 
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -142,15 +144,21 @@ fun LoginScreen(app: EagleEyeApp, sessionExpired: Boolean) = EagleEyeTheme(darkT
             ) {
                 if (sessionExpired) Text("Your session expired. Please sign in again.", color = MaterialTheme.colorScheme.error)
                 Text("Email or username", fontWeight = FontWeight.SemiBold, color = Color(0xFFD4E4FA))
+                val focus = androidx.compose.ui.platform.LocalFocusManager.current
                 OutlinedTextField(
-                    identifier, { identifier = it }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
-                    placeholder = { Text("analyst@company.com") }, leadingIcon = { Icon(Icons.Filled.Person, null, tint = Color(0xFFB8C7DD)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                    identifier, { identifier = it.filterNot { c -> c == '
+' } }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
+                    isError = ui.error != null,
+                    placeholder = { Text("analyst@company.com or username") }, leadingIcon = { Icon(Icons.Filled.Person, null, tint = Color(0xFFB8C7DD)) },
+                    trailingIcon = if (identifier.isNotEmpty()) ({ IconButton({ identifier = "" }) { Icon(Icons.Filled.Close, "Clear", tint = Color(0xFFB8C7DD)) } }) else null,
+                    // Usernames are case-sensitive and not words: no auto-capitalisation, no autocorrect, and Next jumps to the password.
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+                    keyboardActions = KeyboardActions(onNext = { focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Down) }),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("Password", fontWeight = FontWeight.SemiBold, color = Color(0xFFD4E4FA), modifier = Modifier.padding(top = 4.dp))
                 OutlinedTextField(
-                    password, { password = it }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
+                    password, { password = it }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors, isError = ui.error != null,
                     leadingIcon = { Icon(Icons.Filled.Lock, null, tint = Color(0xFFB8C7DD)) },
                     trailingIcon = { IconButton({ showPassword = !showPassword }) { Icon(if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (showPassword) "Hide password" else "Show password", tint = Color(0xFFB8C7DD)) } },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
