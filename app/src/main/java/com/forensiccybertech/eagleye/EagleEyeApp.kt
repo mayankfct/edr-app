@@ -13,6 +13,7 @@ class EagleEyeApp : Application() {
     lateinit var api: ApiClient; private set
     lateinit var auth: AuthRepository; private set
     lateinit var theme: com.forensiccybertech.eagleye.ui.theme.ThemeStore; private set
+    lateinit var notifications: com.forensiccybertech.eagleye.notify.NotificationSettings; private set
 
     override fun onCreate() {
         super.onCreate()
@@ -21,5 +22,14 @@ class EagleEyeApp : Application() {
         api = ApiClient(jar, session)
         auth = AuthRepository(api.http, session, jar)
         theme = com.forensiccybertech.eagleye.ui.theme.ThemeStore(this)
+        notifications = com.forensiccybertech.eagleye.notify.NotificationSettings(this)
+        com.forensiccybertech.eagleye.notify.AlertNotifier.ensureChannel(this)
+        com.forensiccybertech.eagleye.notify.NotificationScheduler.sync(this, notifications.enabled.value)
+    }
+
+    /** Turns alert notifications on/off together with the background schedule. Signing out also calls this with false. */
+    fun setNotifications(on: Boolean) {
+        notifications.setEnabled(on)
+        com.forensiccybertech.eagleye.notify.NotificationScheduler.sync(this, on)
     }
 }

@@ -37,7 +37,8 @@ Manual DI: `EagleEyeApp` (Application) builds and exposes `session`, `api`, `aut
 
 - Dashboard widgets load independently and fail independently (`safe {}` in `DashboardViewModel`); keep that pattern for new widgets.
 - The alerts API only filters server-side by severity, process name, agent id, category and time; the "user" filter is applied client-side on loaded alerts.
-- Permissions are limited to `INTERNET` and `ACCESS_NETWORK_STATE`; backups are disabled and cleartext is off. Don't widen these without a reason.
+- Permissions are `INTERNET`, `ACCESS_NETWORK_STATE` and `POST_NOTIFICATIONS` (requested at runtime only when the user turns on alert notifications); backups are disabled and cleartext is off. Don't widen these without a reason.
+- Alert notifications (`notify/`) are an opt-in exception to the original "no background work" rule, approved by the user: `AlertPoller` (GET newest alerts, notify those newer than `lastSeenMs` and at/above the chosen severity; first run only sets a baseline) runs every 30 s while the app is started (loop in `MainScaffold`) and via a 15-min `WorkManager` job. Signing out disables it. It is still GET-only, so `ReadOnlyGuard` is unchanged.
 
 ## Status
 

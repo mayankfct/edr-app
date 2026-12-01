@@ -25,6 +25,8 @@ class AuthRepository(private val http: OkHttpClient, private val session: Sessio
 
     /** [identifier] is the email address or username. */
     suspend fun login(identifier: String, password: String): LoginResult = withContext(Dispatchers.IO) {
+        // Start clean: a leftover cookie from an earlier session must not make a failed login look successful.
+        jar.clear()
         val body = buildJsonObject {
             put("username", identifier.trim())
             put("password", password)

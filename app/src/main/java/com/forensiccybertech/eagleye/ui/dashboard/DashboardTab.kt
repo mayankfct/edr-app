@@ -56,12 +56,14 @@ import com.forensiccybertech.eagleye.ui.components.LeaderRow
 import com.forensiccybertech.eagleye.ui.components.LegendRow
 import com.forensiccybertech.eagleye.ui.components.MonoPill
 import com.forensiccybertech.eagleye.ui.components.ProgressLine
+import com.forensiccybertech.eagleye.ui.components.DropdownChip
 import com.forensiccybertech.eagleye.ui.components.SectionCard
 import com.forensiccybertech.eagleye.ui.components.SegmentedTabs
 import com.forensiccybertech.eagleye.ui.components.SeverityChip
 import com.forensiccybertech.eagleye.ui.components.SeverityOrder
 import com.forensiccybertech.eagleye.ui.components.Slice
 import com.forensiccybertech.eagleye.ui.components.eagleCardColors
+import com.forensiccybertech.eagleye.ui.components.interactive
 import com.forensiccybertech.eagleye.ui.components.fmt
 import com.forensiccybertech.eagleye.ui.components.severityColor
 import com.forensiccybertech.eagleye.ui.theme.Eagle
@@ -78,17 +80,24 @@ import kotlinx.coroutines.launch
 data class DashUi(
     val summary: Summary? = null, val top: TopStats? = null, val buckets: List<Bucket> = emptyList(),
     val recent: List<Alert> = emptyList(), val loading: Boolean = true, val error: String? = null,
+    val updatedAt: Long = 0L, val partial: Boolean = false,
 )
 
 class DashboardViewModel(private val app: EagleEyeApp) : ViewModel() {
     private val _ui = MutableStateFlow(DashUi())
     val ui: StateFlow<DashUi> = _ui
 
+    private var job: kotlinx.coroutines.Job? = null
+
     init { refresh() }
 
-    /** Each widget loads independently: one failing endpoint doesn't blank the whole dashboard. */
+    /**
+     * Each widget loads independently: one failing endpoint doesn't blank the whole dashboard.
+     * A new refresh cancels the previous one, so a slow older response can never overwrite a newer one.
+     */
     fun refresh() {
-        viewModelScope.launch {
+        job?.cancel()
+        job = viewModelScope.launch {
             _ui.value = _ui.value.copy(loading = true, error = null)
             val errors = mutableListOf<Throwable>()
             suspend fun <T> safe(block: suspend () -> T): T? = try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { errors += e; null }
@@ -101,7 +110,12 @@ class DashboardViewModel(private val app: EagleEyeApp) : ViewModel() {
                 val cur = _ui.value
                 _ui.value = cur.copy(summary = sv ?: cur.summary, top = tv ?: cur.top, buckets = tlv ?: cur.buckets, recent = rv ?: cur.recent)
             }
-            _ui.value = _ui.value.copy(loading = false, error = if (errors.size >= 4) errorMessage(errors.first()) else null)
+            // updatedAt only moves when every widget loaded, so a partly-stale screen is never labelled as fresh.
+            _ui.value = _ui.value.copy(
+                loading = false, error = if (errors.size >= 4) errorMessage(errors.first()) else null,
+                updatedAt = if (errors.isEmpty()) System.currentTimeMillis() else _ui.value.updatedAt,
+                partial = errors.isNotEmpty() && errors.size < 4,
+            )
         }
     }
 }
@@ -111,14 +125,24 @@ class DashboardViewModel(private val app: EagleEyeApp) : ViewModel() {
 fun DashboardTab(app: EagleEyeApp, onOpenAlert: (Alert) -> Unit, onSeeAllAlerts: () -> Unit) {
     val vm: DashboardViewModel = viewModel(factory = viewModelFactory { initializer { DashboardViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val days = remember(ui.buckets) { ui.buckets.byDay() }
+    // The API window is a rolling 7 days, so it touches 8 calendar days and the oldest one is only partly covered
+    // (its bar would shrink as the window slides). Show the last 7 full-or-current days only.
+    val days = remember(ui.buckets) { ui.buckets.byDay().let { if (it.size > 7) it.takeLast(7) else it } }
     val heat = remember(ui.buckets) { ui.buckets.heatmap() }
     var board by rememberSaveable { mutableIntStateOf(0) }
+    var trend by rememberSaveable { mutableIntStateOf(0) }
+    var breakdown by rememberSaveable { mutableIntStateOf(0) }
     val e = Eagle.colors
 
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             ui.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (ui.updatedAt > 0 || ui.partial) {
+                val t = if (ui.updatedAt > 0) "Updated " + java.time.LocalTime.ofInstant(java.time.Instant.ofEpochMilli(ui.updatedAt), java.time.ZoneId.systemDefault())
+                    .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")) else "Not yet fully loaded"
+                Text(if (ui.partial) "$t · some widgets could not refresh and show older data" else t, style = MonoSmall,
+                    color = if (ui.partial) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             val s = ui.summary
             if (s != null) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -143,10 +167,15 @@ fun DashboardTab(app: EagleEyeApp, onOpenAlert: (Alert) -> Unit, onSeeAllAlerts:
                     )
                 }
             }
-            SectionCard("Alert velocity (7 days)", trailing = {
-                LegendRow(listOf("Crit" to severityColor("critical"), "High" to severityColor("high"), "Med" to severityColor("medium")))
-            }) { DailyStackedBars(days) }
-            SectionCard("Telemetry density matrix", trailing = { MonoPill("4-HOUR INTERVALS") }) { Heatmap(heat, MaterialTheme.colorScheme.tertiary) }
+            val trendViews = listOf("Alert velocity (7d)", "Density matrix (4h)")
+            SectionCard("Alert trends", trailing = {
+                DropdownChip("", trendViews[trend], trendViews.mapIndexed { i, n -> i.toString() as String? to n }, { trend = it?.toIntOrNull() ?: 0 })
+            }) {
+                if (trend == 0) {
+                    LegendRow(listOf("Crit" to severityColor("critical"), "High" to severityColor("high"), "Med" to severityColor("medium")))
+                    DailyStackedBars(days)
+                } else Heatmap(heat, MaterialTheme.colorScheme.tertiary)
+            }
 
             if (s != null) {
                 val total = (s.actionStatus.values.sum()).coerceAtLeast(1)
@@ -184,12 +213,19 @@ fun DashboardTab(app: EagleEyeApp, onOpenAlert: (Alert) -> Unit, onSeeAllAlerts:
                     if (rows.isEmpty()) Text("No data", style = MaterialTheme.typography.bodySmall)
                     rows.take(5).forEachIndexed { i, r -> LeaderRow(i + 1, r.name, r.sub, r.count, unit = if (board == 1) "alerts" else "hits") }
                 }
-                SectionCard("MITRE tactics", accent = MaterialTheme.colorScheme.secondary) { BarList(t.tactics, MaterialTheme.colorScheme.secondary) }
-                SectionCard("Top users") { BarList(t.users, MaterialTheme.colorScheme.tertiary) }
-                SectionCard("Top tags") { BarList(t.tags, e.warning) }
-            }
-            ui.summary?.let { s ->
-                SectionCard("Alerts by category") { BarList(s.byCategory.map { NameCount(it.key.replaceFirstChar { c -> c.uppercase() }, it.value) }, e.low.fg) }
+                val categories = ui.summary?.byCategory.orEmpty().map { NameCount(it.key.replaceFirstChar { c -> c.uppercase() }, it.value) }
+                val views = listOf(
+                    Triple("MITRE tactics", t.tactics, MaterialTheme.colorScheme.secondary),
+                    Triple("Top users", t.users, MaterialTheme.colorScheme.tertiary),
+                    Triple("Top tags", t.tags, e.warning),
+                    Triple("Categories", categories, e.low.fg),
+                ).filter { it.second.isNotEmpty() }
+                if (views.isNotEmpty()) {
+                    val v = views[breakdown.coerceIn(0, views.size - 1)]
+                    SectionCard("Breakdown", trailing = {
+                        DropdownChip("", v.first, views.mapIndexed { i, x -> i.toString() as String? to x.first }, { breakdown = it?.toIntOrNull() ?: 0 })
+                    }) { BarList(v.second, v.third) }
+                }
             }
 
             SectionCard("Recent stream ingestion", accent = e.critical.fg, trailing = { MonoPill("STREAM", e.glow) }) {
@@ -205,7 +241,7 @@ fun DashboardTab(app: EagleEyeApp, onOpenAlert: (Alert) -> Unit, onSeeAllAlerts:
 @Composable
 private fun StreamRow(a: Alert, onClick: () -> Unit) {
     val sev = Eagle.colors.severity(a.severity)
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick), shape = RoundedCornerShape(8.dp), colors = eagleCardColors()) {
+    Card(Modifier.fillMaxWidth().interactive(onClick), shape = RoundedCornerShape(8.dp), colors = eagleCardColors()) {
         Row(Modifier.border(1.dp, sev.border.copy(alpha = 0.6f), RoundedCornerShape(8.dp)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -1,7 +1,16 @@
 package com.forensiccybertech.eagleye.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -58,6 +67,33 @@ fun SuggestField(
         )
         ExposedDropdownMenu(show, { expanded = false }) {
             matches.forEach { s -> DropdownMenuItem({ Text(s) }, { expanded = false; onPick(s) }) }
+        }
+    }
+}
+
+/** Compact pill dropdown ("Severity: High ▾") for filter bars and card headers. Highlighted when [active]. */
+@Composable
+fun DropdownChip(
+    label: String, value: String, options: List<Pair<String?, String>>, onSelect: (String?) -> Unit,
+    modifier: Modifier = Modifier, active: Boolean = false,
+) {
+    var open by remember { mutableStateOf(false) }
+    val e = Eagle.colors
+    val primary = androidx.compose.material3.MaterialTheme.colorScheme.primary
+    val shape = RoundedCornerShape(50)
+    androidx.compose.foundation.layout.Box(modifier) {
+        androidx.compose.foundation.layout.Row(
+            Modifier.clip(shape).background(if (active) primary.copy(alpha = 0.15f) else e.chip)
+                .border(1.dp, if (active) primary else e.border, shape).clickable { open = true }
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(if (label.isEmpty()) value else "$label: $value", style = androidx.compose.material3.MaterialTheme.typography.labelLarge,
+                color = if (active) primary else androidx.compose.material3.MaterialTheme.colorScheme.onSurface, maxLines = 1)
+            Icon(Icons.Filled.ArrowDropDown, null, Modifier.size(20.dp))
+        }
+        DropdownMenu(open, { open = false }) {
+            options.forEach { (v, text) -> DropdownMenuItem({ Text(text) }, { open = false; onSelect(v) }) }
         }
     }
 }

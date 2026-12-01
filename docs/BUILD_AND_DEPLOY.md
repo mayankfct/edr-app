@@ -29,7 +29,7 @@ Requirements: Android Studio Ladybug+ (bundles JDK 17/21), Android SDK 35. Open 
 - HTTPS only, system CA trust, no cleartext.
 - `ReadOnlyGuard` blocks every non-GET request except the auth POST, locally (unit-tested).
 - 401 with a stored token wipes the token and returns to login ("session expired").
-- Permissions: `INTERNET`, `ACCESS_NETWORK_STATE` only. No notifications or background services.
+- Permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, and `POST_NOTIFICATIONS` (asked only when the user enables alert notifications in the ⋮ menu). Opt-in alert notifications poll the same read-only alerts API: every 30 s while the app is open, ~15 min in the background via WorkManager (Android's minimum; may be delayed by battery saver). Lock-screen content is hidden. Real-time push would need backend support (FCM) and is not implemented.
 - Release: R8 minification and resource shrinking enabled.
 
 ## Authentication (native, central auth server)
@@ -63,7 +63,15 @@ Design: the UI follows the "EaglEye Sentinel" design system from the designer's 
 
 Appearance: Theme (System / Light / Dark) in the top-bar menu, remembered across launches. The login screen recreates the Vanguard sign-in look natively (logo copied from auth.eagleyesoc.ai); sign-in still happens inside the app.
 
-Not included: vulnerability inventory/apps/scans, custom rules/groups, notifications, and any action (isolate, uninstall...).
+"More" tab (mirrors the console sidebar; all GET):
+| Screen (console route) | Endpoint |
+|---|---|
+| Custom Rules (`/custom-ioa`): status/event-type/group dropdowns, paging, tap card for conditions/exclusions/MITRE | `/api/v1/custom-rules?limit&offset&status&event_type&group_id`, `/api/v1/custom-rules/event-types`, `/api/v1/custom-rules/{id}` |
+| Rule Groups (`/custom-ioa/groups`) | `/api/v1/custom-rule-groups` |
+| Quarantine Files / Suspend Process / Kill Process / Registry Deletions (`/endpoint-security/...`): severity dropdown, search, paging | `/api/v1/actions?offset&limit&sort_by=occurred_at&sort_order=desc&action_type=quarantine_file\|suspend_process\|kill_process\|delete_registry_value[&severity&search]` |
+Shapes (`{rules,total}`, `{actions,total}`, group `rule_count`/`agent_count`) come from the console JS and are unverified live.
+
+Not included: vulnerability inventory/apps/scans, Removable Device page, notification recipients, and any write action (create/edit/delete rules, isolate, uninstall, restore...).
 
 ## Status
 Source complete for login + alerts; **not yet built or tested** (no Android SDK on the dev machine). Pending: stats/hosts/groups screens (need endpoint + sample JSON), test evidence.

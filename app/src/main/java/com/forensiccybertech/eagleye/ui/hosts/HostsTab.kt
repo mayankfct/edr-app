@@ -43,11 +43,13 @@ import com.forensiccybertech.eagleye.EagleEyeApp
 import com.forensiccybertech.eagleye.data.Host
 import com.forensiccybertech.eagleye.data.HostsResult
 import com.forensiccybertech.eagleye.data.StatsParser
+import com.forensiccybertech.eagleye.ui.components.DropdownChip
 import com.forensiccybertech.eagleye.ui.components.KpiCard
 import com.forensiccybertech.eagleye.ui.components.ProgressLine
 import com.forensiccybertech.eagleye.ui.components.SuggestField
 import com.forensiccybertech.eagleye.ui.components.TagChip
 import com.forensiccybertech.eagleye.ui.components.fmt
+import com.forensiccybertech.eagleye.ui.components.interactive
 import com.forensiccybertech.eagleye.ui.theme.Eagle
 import com.forensiccybertech.eagleye.ui.theme.MonoSmall
 import com.forensiccybertech.eagleye.util.ago
@@ -86,9 +88,12 @@ fun HostsTab(app: EagleEyeApp) {
     val vm: HostsViewModel = viewModel(factory = viewModelFactory { initializer { HostsViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
-    val hosts = remember(ui.data, query) {
+    var status by rememberSaveable { mutableStateOf("all") }
+    val hosts = remember(ui.data, query, status) {
         ui.data?.hosts.orEmpty().filter { query.isBlank() || it.hostname.contains(query, true) || it.ip.contains(query) || it.user.contains(query, true) }
+            .filter { when (status) { "online" -> it.online == true; "offline" -> it.online == false; "isolated" -> it.isolated; else -> true } }
             .sortedWith(compareByDescending<Host> { it.isolated }.thenBy { it.online != true }.thenBy { it.hostname.lowercase() })   // isolated first, then offline
+            .distinctBy { it.id.ifEmpty { it.hostname } }                       // LazyColumn keys must be unique
     }
     val e = Eagle.colors
 
@@ -118,7 +123,11 @@ fun HostsTab(app: EagleEyeApp) {
                 val suggestions = remember(ui.data) {
                     ui.data?.hosts.orEmpty().flatMap { listOf(it.hostname, it.user, it.ip) }.filter { it.isNotBlank() && it != "—" }.distinct()
                 }
-                SuggestField(query, { query = it }, "Search host, user or IP", suggestions, onPick = { query = it }, onSearch = {}, modifier = Modifier.fillMaxWidth())
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SuggestField(query, { query = it }, "Search host, user or IP", suggestions, onPick = { query = it }, onSearch = {}, modifier = Modifier.fillMaxWidth())
+                    val names = mapOf("all" to "All", "online" to "Online", "offline" to "Offline", "isolated" to "Isolated")
+                    DropdownChip("Status", names.getValue(status), names.map { (k, v) -> k as String? to v }, { status = it ?: "all" }, active = status != "all")
+                }
             }
             if (hosts.isEmpty() && !ui.loading && ui.error == null) item { Text("No devices.") }
             items(hosts, key = { it.id.ifEmpty { it.hostname } }) { HostCard(it) }
@@ -131,7 +140,7 @@ private fun HostCard(h: Host) {
     val e = Eagle.colors
     val statusColor = when (h.online) { true -> e.glow; false -> e.info.fg; null -> e.info.fg }
     Card(
-        Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp),
+        Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp),
         colors = CardDefaults.cardColors(containerColor = if (h.isolated) e.critical.bg.copy(alpha = 0.55f) else e.card),
         border = BorderStroke(1.dp, if (h.isolated) e.critical.border else e.border),
     ) {

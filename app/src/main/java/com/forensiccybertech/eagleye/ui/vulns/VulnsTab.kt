@@ -50,10 +50,12 @@ import com.forensiccybertech.eagleye.data.VulnParser
 import com.forensiccybertech.eagleye.data.VulnSummary
 import com.forensiccybertech.eagleye.ui.components.DonutChart
 import com.forensiccybertech.eagleye.ui.components.KpiCard
+import com.forensiccybertech.eagleye.ui.components.DropdownChip
 import com.forensiccybertech.eagleye.ui.components.SectionCard
 import com.forensiccybertech.eagleye.ui.components.Slice
 import com.forensiccybertech.eagleye.ui.components.TagChip
 import com.forensiccybertech.eagleye.ui.components.eagleCardColors
+import com.forensiccybertech.eagleye.ui.components.interactive
 import com.forensiccybertech.eagleye.ui.components.fmt
 import com.forensiccybertech.eagleye.ui.components.severityColor
 import com.forensiccybertech.eagleye.ui.theme.Eagle
@@ -150,7 +152,7 @@ fun VulnsTab(app: EagleEyeApp) {
         i.totalItemsCount > 0 && (i.visibleItemsInfo.lastOrNull()?.index ?: 0) >= i.totalItemsCount - 4
     } }
     LaunchedEffect(nearEnd) { if (nearEnd) vm.loadMore() }
-    val shown = remember(ui.findings, kevOnly) { if (kevOnly) ui.findings.filter { it.kev } else ui.findings }
+    val shown = remember(ui.findings, kevOnly) { (if (kevOnly) ui.findings.filter { it.kev } else ui.findings).distinctBy { it.key } }
     val chipColors = FilterChipDefaults.filterChipColors(
         selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), selectedLabelColor = MaterialTheme.colorScheme.primary,
     )
@@ -202,9 +204,12 @@ fun VulnsTab(app: EagleEyeApp) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("FINDINGS (${fmt(ui.total)})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(ui.severity == null && !kevOnly, { vm.setSeverity(null); kevOnly = false }, { Text("All (${fmt(ui.total)})") }, colors = chipColors)
-                        FilterChip(kevOnly, { kevOnly = !kevOnly }, { Text("KEV only") }, colors = chipColors)
-                        SEVERITIES.forEach { s -> FilterChip(ui.severity == s, { vm.setSeverity(if (ui.severity == s) null else s) }, { Text(s.lowercase().replaceFirstChar { it.uppercase() }) }, colors = chipColors) }
+                        DropdownChip("Severity", ui.severity?.lowercase()?.replaceFirstChar { it.uppercase() } ?: "All",
+                            listOf<Pair<String?, String>>(null to "All severities") + SEVERITIES.map { it to it.lowercase().replaceFirstChar { c -> c.uppercase() } },
+                            vm::setSeverity, active = ui.severity != null)
+                        DropdownChip("Exploit", if (kevOnly) "KEV only" else "Any",
+                            listOf<Pair<String?, String>>(null to "Any", "kev" to "Known exploited (KEV) only"),
+                            { kevOnly = it == "kev" }, active = kevOnly)
                     }
                 }
             }
@@ -246,7 +251,7 @@ private fun CveRow(c: TopCve) {
 @Composable
 private fun FindingCard(f: Finding) {
     val e = Eagle.colors
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(),
+    Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(),
         border = androidx.compose.foundation.BorderStroke(1.dp, if (f.kev) e.critical.border else e.border)) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

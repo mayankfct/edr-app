@@ -63,7 +63,9 @@ import com.forensiccybertech.eagleye.ui.components.SeverityChip
 import com.forensiccybertech.eagleye.ui.components.SeverityOrder
 import com.forensiccybertech.eagleye.ui.components.SuggestField
 import com.forensiccybertech.eagleye.ui.components.TagChip
+import com.forensiccybertech.eagleye.ui.components.DropdownChip
 import com.forensiccybertech.eagleye.ui.components.eagleCardColors
+import com.forensiccybertech.eagleye.ui.components.interactive
 import com.forensiccybertech.eagleye.ui.components.severityColor
 import com.forensiccybertech.eagleye.ui.theme.Eagle
 import com.forensiccybertech.eagleye.ui.theme.MonoMedium
@@ -84,7 +86,7 @@ data class AlertsUi(
     val endReached: Boolean = false, val error: String? = null,
     val severity: String? = null, val category: String? = null, val query: String = "",
     val agentId: String? = null, val user: String? = null,      // user filter is applied on the loaded alerts (API has no user filter)
-    val hosts: List<Host> = emptyList(), val topUsers: List<String> = emptyList(),
+    val hosts: List<Host> = emptyList(), val topUsers: List<String> = emptyList(), val ascending: Boolean = false,
 )
 
 class AlertsViewModel(private val app: EagleEyeApp) : ViewModel() {
@@ -109,6 +111,7 @@ class AlertsViewModel(private val app: EagleEyeApp) : ViewModel() {
     fun setUser(u: String?) { _ui.value = _ui.value.copy(user = u) }
     fun setSeverity(v: String?) { _ui.value = _ui.value.copy(severity = v); refresh() }
     fun setCategory(v: String?) { _ui.value = _ui.value.copy(category = v); refresh() }
+    fun setSort(ascending: Boolean) { _ui.value = _ui.value.copy(ascending = ascending); refresh() }
     fun search(q: String) { _ui.value = _ui.value.copy(query = q.trim()); refresh() }
 
     fun refresh() { page = 0; load(reset = true) }
@@ -126,7 +129,7 @@ class AlertsViewModel(private val app: EagleEyeApp) : ViewModel() {
             _ui.value = f.copy(refreshing = reset, loadingMore = !reset, error = null)
             try {
                 val body = app.api.alerts.alerts(
-                    page, PAGE_SIZE, severity = f.severity, processName = f.query.ifEmpty { null }, agentId = f.agentId, category = f.category
+                    page, PAGE_SIZE, sortOrder = if (f.ascending) "asc" else "desc", severity = f.severity, processName = f.query.ifEmpty { null }, agentId = f.agentId, category = f.category
                 ).use { it.string() }
                 val batch = AlertParser.parseResponse(body)
                 page++
@@ -175,19 +178,17 @@ fun AlertsTab(app: EagleEyeApp, onOpen: (Alert) -> Unit) {
                 listOf<Pair<String?, String>>(null to "All Hosts") + ui.hosts.map { it.id to it.hostname },
                 onSelect = vm::setHost, modifier = Modifier.fillMaxWidth()
             )
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                DropdownChip("Severity", ui.severity?.replaceFirstChar { it.uppercase() } ?: "All",
+                    listOf<Pair<String?, String>>(null to "All severities") + SeverityOrder.map { it to it.replaceFirstChar { c -> c.uppercase() } },
+                    vm::setSeverity, active = ui.severity != null)
+                DropdownChip("Category", ui.category?.replace('_', ' ') ?: "All",
+                    listOf<Pair<String?, String>>(null to "All categories") + CATEGORIES.map { it to it.replace('_', ' ') },
+                    vm::setCategory, active = ui.category != null)
+                DropdownChip("Sort", if (ui.ascending) "Oldest" else "Newest",
+                    listOf<Pair<String?, String>>("desc" to "Newest first", "asc" to "Oldest first"),
+                    { vm.setSort(it == "asc") })
                 ui.user?.let { u -> FilterChip(true, { vm.setUser(null) }, { Text("User: $u  ✕") }, colors = chipColors) }
-                FilterChip(ui.severity == null, { vm.setSeverity(null) }, { Text("All") }, colors = chipColors)
-                SeverityOrder.forEach { s ->
-                    FilterChip(ui.severity == s, { vm.setSeverity(if (ui.severity == s) null else s) },
-                        { Text(s.replaceFirstChar { it.uppercase() }) }, colors = chipColors,
-                        leadingIcon = { Box(Modifier.size(8.dp).background(severityColor(s), CircleShape)) })
-                }
-            }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CATEGORIES.forEach { c ->
-                    FilterChip(ui.category == c, { vm.setCategory(if (ui.category == c) null else c) }, { Text(c.replace('_', ' ')) }, colors = chipColors)
-                }
             }
         }
         PullToRefreshBox(isRefreshing = ui.refreshing, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
@@ -223,7 +224,7 @@ private fun AlertCard(a: Alert, onClick: () -> Unit) {
     val e = Eagle.colors
     val sev = e.severity(a.severity)
     Card(
-        Modifier.fillMaxWidth().clickable(onClick = onClick), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(),
+        Modifier.fillMaxWidth().interactive(onClick), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(),
         border = androidx.compose.foundation.BorderStroke(1.dp, if (a.severity == "critical") sev.border else e.border),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

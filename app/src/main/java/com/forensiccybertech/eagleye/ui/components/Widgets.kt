@@ -8,7 +8,21 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -140,6 +154,30 @@ fun TagChip(text: String, color: Color, modifier: Modifier = Modifier, mono: Boo
         style = if (mono) MonoSmall else MaterialTheme.typography.labelMedium,
         modifier = modifier.background(color.copy(alpha = 0.14f), RoundedCornerShape(4.dp)).padding(horizontal = 8.dp, vertical = 3.dp)
     )
+}
+
+/**
+ * Press + hover feedback for cards: slight scale-down and haptic tick on press, ripple, and a cyan outline while
+ * pressed or hovered (hover applies to mouse/stylus on tablets and Chromebooks). Pass onClick = null for hover-only.
+ */
+@Composable
+fun Modifier.interactive(onClick: (() -> Unit)? = null, shape: Shape = RoundedCornerShape(8.dp)): Modifier {
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val hovered by src.collectIsHoveredAsState()
+    val scale by animateFloatAsState(if (pressed) 0.98f else 1f, label = "press")
+    val outline by animateColorAsState(if (pressed || hovered) Eagle.colors.glow.copy(alpha = 0.75f) else Color.Transparent, label = "hover")
+    val haptic = LocalHapticFeedback.current
+    return this
+        .graphicsLayer { scaleX = scale; scaleY = scale }
+        .hoverable(src)
+        .border(1.dp, outline, shape)
+        .clip(shape)
+        .then(
+            if (onClick != null) Modifier.clickable(interactionSource = src, indication = LocalIndication.current) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick()
+            } else Modifier
+        )
 }
 
 fun copyToClipboard(context: Context, label: String, text: String) {

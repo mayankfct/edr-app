@@ -98,4 +98,6 @@ class ApiClient(jar: EncryptedCookieJar, session: SessionManager) {
     val stats: StatsService = retrofit.create(StatsService::class.java)
     val hosts: HostsService = retrofit.create(HostsService::class.java)
     val vulns: VulnsService = retrofit.create(VulnsService::class.java)
+    val ioa: IoaService = retrofit.create(IoaService::class.java)
+    val actions: ActionsService = retrofit.create(ActionsService::class.java)
 }

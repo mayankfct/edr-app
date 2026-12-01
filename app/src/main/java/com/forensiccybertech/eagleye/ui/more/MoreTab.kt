@@ -1,0 +1,397 @@
+package com.forensiccybertech.eagleye.ui.more
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Rule
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.forensiccybertech.eagleye.EagleEyeApp
+import com.forensiccybertech.eagleye.data.ActionLog
+import com.forensiccybertech.eagleye.data.IoaParser
+import com.forensiccybertech.eagleye.data.IoaRule
+import com.forensiccybertech.eagleye.data.RuleGroup
+import com.forensiccybertech.eagleye.ui.components.DropdownChip
+import com.forensiccybertech.eagleye.ui.components.KpiCard
+import com.forensiccybertech.eagleye.ui.components.LabeledBlock
+import com.forensiccybertech.eagleye.ui.components.MonoPill
+import com.forensiccybertech.eagleye.ui.components.SeverityChip
+import com.forensiccybertech.eagleye.ui.components.SeverityOrder
+import com.forensiccybertech.eagleye.ui.components.SuggestField
+import com.forensiccybertech.eagleye.ui.components.TagChip
+import com.forensiccybertech.eagleye.ui.components.eagleCardColors
+import com.forensiccybertech.eagleye.ui.components.fmt
+import com.forensiccybertech.eagleye.ui.components.interactive
+import com.forensiccybertech.eagleye.ui.theme.Eagle
+import com.forensiccybertech.eagleye.ui.theme.MonoSmall
+import com.forensiccybertech.eagleye.util.errorMessage
+import com.forensiccybertech.eagleye.util.ago
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+
+private const val PAGE = 25
+
+/** Mirrors the console's sidebar: Custom IOA (Rules, Rule Groups) and Endpoint Security (action logs). All read-only. */
+private enum class Route(val title: String, val hint: String, val icon: ImageVector, val actionType: String? = null) {
+    Rules("Custom Rules", "Custom IOA detection rules", Icons.Filled.Rule),
+    Groups("Rule Groups", "Custom IOA groups and assigned devices", Icons.Filled.FolderCopy),
+    Quarantine("Quarantine Files", "Files quarantined by prevention", Icons.Filled.Inventory2, "quarantine_file"),
+    Suspend("Suspend Process", "Processes suspended automatically", Icons.Filled.Pause, "suspend_process"),
+    Kill("Kill Process", "Processes terminated automatically", Icons.Filled.Block, "kill_process"),
+    Registry("Registry Deletions", "Registry values removed by prevention", Icons.Filled.Key, "delete_registry_value"),
+}
+
+@Composable
+fun MoreTab(app: EagleEyeApp, onTitle: (String?) -> Unit) {
+    var route by rememberSaveable { mutableStateOf<String?>(null) }
+    val r = route?.let { n -> Route.entries.firstOrNull { it.name == n } }
+    BackHandler(enabled = r != null) { route = null }
+    androidx.compose.runtime.LaunchedEffect(r) { onTitle(r?.title) }
+    when {
+        r == null -> Menu { route = it.name }
+        r == Route.Rules -> RulesScreen(app)
+        r == Route.Groups -> GroupsScreen(app)
+        else -> ActionsScreen(app, r.actionType!!, r.title)
+    }
+}
+
+@Composable
+private fun Menu(onPick: (Route) -> Unit) {
+    val e = Eagle.colors
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(16.dp)) {
+        item { Section("CUSTOM IOA") }
+        items(Route.entries.filter { it.actionType == null }) { MenuRow(it) { onPick(it) } }
+        item { Section("ENDPOINT SECURITY") }
+        items(Route.entries.filter { it.actionType != null }) { MenuRow(it) { onPick(it) } }
+        item { Text("Read-only view. Creating, editing or deleting rules and actions is only available in the web console.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp)) }
+    }
+}
+
+@Composable
+private fun Section(t: String) = Text(t, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+
+@Composable
+private fun MenuRow(r: Route, onClick: () -> Unit) {
+    val e = Eagle.colors
+    Card(Modifier.fillMaxWidth().interactive(onClick), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(r.icon, null, tint = e.glow, modifier = Modifier.size(26.dp))
+            Column(Modifier.weight(1f)) {
+                Text(r.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(r.hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun LoadMore(visible: Boolean, loading: Boolean, onClick: () -> Unit) {
+    if (loading) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
+    else if (visible) TextButton(onClick, Modifier.fillMaxWidth()) { Text("Load more") }
+}
+
+// ───────────────────────── Custom rules ─────────────────────────
+
+data class RulesUi(
+    val rules: List<IoaRule> = emptyList(), val total: Int = 0, val loading: Boolean = true, val loadingMore: Boolean = false, val error: String? = null,
+    val status: String? = null, val eventType: String? = null, val groupId: String? = null,
+    val eventTypes: List<String> = emptyList(), val groups: List<RuleGroup> = emptyList(), val details: Map<String, IoaRule> = emptyMap(),
+)
+
+class RulesViewModel(private val app: EagleEyeApp) : ViewModel() {
+    private val _ui = MutableStateFlow(RulesUi())
+    val ui: StateFlow<RulesUi> = _ui
+
+    init {
+        refresh()
+        viewModelScope.launch {
+            runCatching { IoaParser.eventTypes(app.api.ioa.eventTypes().use { it.string() }) }.getOrNull()?.let { _ui.value = _ui.value.copy(eventTypes = it) }
+            runCatching { IoaParser.groups(app.api.ioa.groups().use { it.string() }) }.getOrNull()?.let { _ui.value = _ui.value.copy(groups = it) }
+        }
+    }
+
+    fun setStatus(v: String?) { _ui.value = _ui.value.copy(status = v); refresh() }
+    fun setEventType(v: String?) { _ui.value = _ui.value.copy(eventType = v); refresh() }
+    fun setGroup(v: String?) { _ui.value = _ui.value.copy(groupId = v); refresh() }
+    fun refresh() = load(true)
+    fun loadMore() { val s = _ui.value; if (!s.loading && !s.loadingMore && s.rules.size < s.total) load(false) }
+
+    private fun load(reset: Boolean) {
+        viewModelScope.launch {
+            val f = _ui.value
+            _ui.value = f.copy(loading = reset, loadingMore = !reset, error = null)
+            try {
+                val p = IoaParser.rules(app.api.ioa.rules(PAGE, if (reset) 0 else f.rules.size, f.status, f.eventType, f.groupId).use { it.string() })
+                val cur = _ui.value
+                _ui.value = cur.copy(rules = (if (reset) p.rules else cur.rules + p.rules).distinctBy { it.id }, total = p.total, loading = false, loadingMore = false)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                _ui.value = _ui.value.copy(error = errorMessage(e), loading = false, loadingMore = false)
+            }
+        }
+    }
+
+    /** Conditions, exclusions and MITRE mapping come from the single-rule endpoint, fetched when a card is expanded. */
+    fun loadDetail(id: String) {
+        if (_ui.value.details.containsKey(id)) return
+        viewModelScope.launch {
+            runCatching { IoaParser.ruleDetail(app.api.ioa.rule(id).use { it.string() }) }
+                .getOrNull()?.let { _ui.value = _ui.value.copy(details = _ui.value.details + (id to it)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RulesScreen(app: EagleEyeApp) {
+    val vm: RulesViewModel = viewModel(factory = viewModelFactory { initializer { RulesViewModel(app) } })
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val e = Eagle.colors
+    PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
+            item {
+                val active = ui.rules.count { it.status == "active" }
+                KpiCard("Custom IOA rules", fmt(ui.total), MaterialTheme.colorScheme.primary, Modifier.fillMaxWidth(),
+                    footnote = if (ui.rules.isNotEmpty()) "${fmt(active)} active of ${fmt(ui.rules.size)} loaded" else null)
+            }
+            item {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DropdownChip("Status", ui.status?.replaceFirstChar { it.uppercase() } ?: "All",
+                        listOf<Pair<String?, String>>(null to "All status", "active" to "Active", "disable" to "Disabled"), vm::setStatus, active = ui.status != null)
+                    DropdownChip("Event", ui.eventType ?: "All",
+                        listOf<Pair<String?, String>>(null to "All event types") + ui.eventTypes.map { it to it }, vm::setEventType, active = ui.eventType != null)
+                    DropdownChip("Group", ui.groups.firstOrNull { it.id == ui.groupId }?.name ?: "All",
+                        listOf<Pair<String?, String>>(null to "All groups") + ui.groups.map { it.id to it.name }, vm::setGroup, active = ui.groupId != null)
+                }
+            }
+            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            if (ui.rules.isEmpty() && !ui.loading && ui.error == null) item { Text("No custom rules match the current filters.") }
+            items(ui.rules, key = { it.id }) { RuleCard(it, ui.details[it.id], onExpand = { id -> vm.loadDetail(id) }) }
+            item { LoadMore(ui.rules.size < ui.total, ui.loadingMore, vm::loadMore) }
+        }
+    }
+}
+
+@Composable
+private fun RuleCard(r: IoaRule, detail: IoaRule?, onExpand: (String) -> Unit) {
+    val e = Eagle.colors
+    var open by rememberSaveable(r.id) { mutableStateOf(false) }
+    val active = r.status == "active"
+    Card(
+        Modifier.fillMaxWidth().interactive({ open = !open; if (open) onExpand(r.id) }).animateContentSize(),
+        shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (r.severity.isNotEmpty()) SeverityChip(r.severity, short = true)
+                TagChip(if (active) "Active" else "Disabled", if (active) e.low.fg else e.info.fg)
+                Text("", Modifier.weight(1f))
+                Text(if (open) "▲" else "▼", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(r.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = if (open) 5 else 2, overflow = TextOverflow.Ellipsis)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                if (r.eventType.isNotEmpty()) MonoPill(r.eventType)
+                if (r.autoAction.isNotEmpty()) MonoPill(r.autoAction, e.warning)
+                r.groups.forEach { MonoPill(it, MaterialTheme.colorScheme.secondary) }
+            }
+            if (open) {
+                val d = detail
+                if (d == null) Text("Loading details…", style = MaterialTheme.typography.bodySmall)
+                else {
+                    if (d.description.isNotEmpty()) Text(d.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LabeledBlock("Tactic", d.tactic)
+                    LabeledBlock("Technique", d.technique)
+                    if (d.conditions.isNotEmpty()) LabeledBlock("Detection conditions", d.conditions.joinToString("\n"))
+                    if (d.exclusions.isNotEmpty()) LabeledBlock("Exclusions", d.exclusions.joinToString("\n"))
+                    LabeledBlock("Rule ID", r.id)
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── Rule groups ─────────────────────────
+
+data class GroupsUi(val groups: List<RuleGroup> = emptyList(), val loading: Boolean = true, val error: String? = null)
+
+class GroupsViewModel(private val app: EagleEyeApp) : ViewModel() {
+    private val _ui = MutableStateFlow(GroupsUi())
+    val ui: StateFlow<GroupsUi> = _ui
+    init { refresh() }
+    fun refresh() {
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(loading = true, error = null)
+            try { _ui.value = GroupsUi(IoaParser.groups(app.api.ioa.groups().use { it.string() }), loading = false) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { _ui.value = _ui.value.copy(loading = false, error = errorMessage(e)) }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GroupsScreen(app: EagleEyeApp) {
+    val vm: GroupsViewModel = viewModel(factory = viewModelFactory { initializer { GroupsViewModel(app) } })
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val e = Eagle.colors
+    PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KpiCard("Rule groups", fmt(ui.groups.size), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
+                    KpiCard("Rules in groups", fmt(ui.groups.sumOf { it.ruleCount }), MaterialTheme.colorScheme.secondary, Modifier.weight(1f),
+                        footnote = "${fmt(ui.groups.sumOf { it.agentCount })} devices assigned")
+                }
+            }
+            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            if (ui.groups.isEmpty() && !ui.loading && ui.error == null) item { Text("No rule groups.") }
+            items(ui.groups, key = { it.id }) { g ->
+                Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(g.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        if (g.description.isNotEmpty()) Text(g.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MonoPill("${g.ruleCount} RULES")
+                            MonoPill("${g.agentCount} DEVICES", MaterialTheme.colorScheme.secondary)
+                            if (g.createdAt.isNotEmpty()) MonoPill("CREATED " + ago(g.createdAt).uppercase(), e.info.fg)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ───────────────────────── Endpoint-security action logs ─────────────────────────
+
+data class ActionsUi(
+    val actions: List<ActionLog> = emptyList(), val total: Int = 0, val loading: Boolean = true, val loadingMore: Boolean = false,
+    val error: String? = null, val severity: String? = null, val query: String = "",
+)
+
+class ActionsViewModel(private val app: EagleEyeApp, private val type: String) : ViewModel() {
+    private val _ui = MutableStateFlow(ActionsUi())
+    val ui: StateFlow<ActionsUi> = _ui
+    init { refresh() }
+    fun setSeverity(v: String?) { _ui.value = _ui.value.copy(severity = v); refresh() }
+    fun search(q: String) { _ui.value = _ui.value.copy(query = q.trim()); refresh() }
+    fun refresh() = load(true)
+    fun loadMore() { val s = _ui.value; if (!s.loading && !s.loadingMore && s.actions.size < s.total) load(false) }
+
+    private fun load(reset: Boolean) {
+        viewModelScope.launch {
+            val f = _ui.value
+            _ui.value = f.copy(loading = reset, loadingMore = !reset, error = null)
+            try {
+                val p = IoaParser.actions(app.api.actions.actions(if (reset) 0 else f.actions.size, PAGE, type, severity = f.severity, search = f.query.ifEmpty { null }).use { it.string() })
+                val cur = _ui.value
+                _ui.value = cur.copy(actions = (if (reset) p.actions else cur.actions + p.actions).distinctBy { it.id.ifEmpty { it.occurredAt + it.target } }, total = p.total, loading = false, loadingMore = false)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                _ui.value = _ui.value.copy(error = errorMessage(e), loading = false, loadingMore = false)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ActionsScreen(app: EagleEyeApp, type: String, title: String) {
+    val vm: ActionsViewModel = viewModel(key = type, factory = viewModelFactory { initializer { ActionsViewModel(app, type) } })
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    var query by rememberSaveable(type) { mutableStateOf("") }
+    val e = Eagle.colors
+    PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
+            item {
+                val ok = ui.actions.count { it.status == "success" }
+                val hosts = ui.actions.map { it.hostname }.filter { it.isNotEmpty() }.distinct().size
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    KpiCard(title, fmt(ui.total), MaterialTheme.colorScheme.primary, Modifier.weight(1f), footnote = "total actions")
+                    KpiCard("Succeeded", fmt(ok), e.low.fg, Modifier.weight(1f), footnote = "${fmt(hosts)} hosts (loaded)")
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SuggestField(query, { query = it }, "Search target, rule or host…", emptyList(), onPick = { query = it; vm.search(it) }, onSearch = { vm.search(query) }, modifier = Modifier.fillMaxWidth())
+                    DropdownChip("Severity", ui.severity?.replaceFirstChar { it.uppercase() } ?: "All",
+                        listOf<Pair<String?, String>>(null to "All severities") + SeverityOrder.map { it to it.replaceFirstChar { c -> c.uppercase() } },
+                        vm::setSeverity, active = ui.severity != null)
+                }
+            }
+            ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            if (ui.actions.isEmpty() && !ui.loading && ui.error == null) item { Text("No records.") }
+            items(ui.actions, key = { it.id.ifEmpty { it.occurredAt + it.target } }) { ActionCard(it) }
+            item { LoadMore(ui.actions.size < ui.total, ui.loadingMore, vm::loadMore) }
+        }
+    }
+}
+
+@Composable
+private fun ActionCard(a: ActionLog) {
+    val e = Eagle.colors
+    val ok = a.status == "success"
+    Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (a.severity.isNotEmpty()) SeverityChip(a.severity, short = true)
+                if (a.status.isNotEmpty()) TagChip(a.status.replaceFirstChar { it.uppercase() }, if (ok) e.low.fg else e.critical.fg)
+                Text(a.hostname, Modifier.weight(1f), style = MonoSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (a.occurredAt.isNotEmpty()) Text(ago(a.occurredAt), style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (a.ruleTitle.isNotEmpty()) Text(a.ruleTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (a.target.isNotEmpty()) com.forensiccybertech.eagleye.ui.components.MonoBlock(a.target, maxLines = 3)
+            LabeledBlock("SHA-256", a.sha256)
+            val meta = listOf(a.user.takeIf { it.isNotEmpty() }?.let { "User: $it" }, a.source.takeIf { it.isNotEmpty() }?.let { "Source: $it" }).filterNotNull().joinToString("   ")
+            if (meta.isNotEmpty()) Text(meta, style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

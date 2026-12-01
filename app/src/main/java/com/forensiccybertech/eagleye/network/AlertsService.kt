@@ -39,6 +39,28 @@ interface VulnsService {
     ): ResponseBody
 }
 
+/** Custom IOA: rules and rule groups (read-only; create/update/delete exist in the console but are not used here). */
+interface IoaService {
+    @GET("api/v1/custom-rules")
+    suspend fun rules(
+        @Query("limit") limit: Int, @Query("offset") offset: Int,
+        @Query("status") status: String? = null, @Query("event_type") eventType: String? = null, @Query("group_id") groupId: String? = null,
+    ): ResponseBody
+    @GET("api/v1/custom-rules/event-types") suspend fun eventTypes(): ResponseBody
+    @GET("api/v1/custom-rules/{id}") suspend fun rule(@retrofit2.http.Path("id") id: String): ResponseBody
+    @GET("api/v1/custom-rule-groups") suspend fun groups(): ResponseBody
+}
+
+/** Endpoint-security action logs: action_type = quarantine_file | suspend_process | kill_process | delete_registry_value. */
+interface ActionsService {
+    @GET("api/v1/actions")
+    suspend fun actions(
+        @Query("offset") offset: Int, @Query("limit") limit: Int, @Query("action_type") actionType: String,
+        @Query("sort_by") sortBy: String = "occurred_at", @Query("sort_order") sortOrder: String = "desc",
+        @Query("severity") severity: String? = null, @Query("search") search: String? = null,
+    ): ResponseBody
+}
+
 interface HostsService {
     @GET("api/v1/hosts") suspend fun hosts(): ResponseBody
 }

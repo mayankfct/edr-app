@@ -78,7 +78,9 @@ object AlertParser {
             fun f(k: String) = (obj[k] as? JsonPrimitive)?.contentOrNull.orEmpty()
             ProcessNode(f("name"), f("pid"), f("cmdline"))
         }
+        // Never drop or collapse alerts that lack an id: derive a stable key from their content instead.
         val id = s("alert_id").ifEmpty { s("_id") }
+            .ifEmpty { listOf("@timestamp", "rule_id", "hostname", "process_id", "command_line").joinToString("|") { s(it) }.hashCode().toString() }
         return Alert(
             id = id,
             timestamp = s("@timestamp"),
@@ -92,14 +94,17 @@ object AlertParser {
             techniqueIds = o["mitre_technique_ids"].asList().strings(),
             techniqueNames = o["mitre_technique_names"].asList().strings(),
             tags = o["detection_tags"].asList().strings(),
-            description = s("engine_data.description"),
+            // Flat key in the OpenSearch CSV export, nested object in real JSON.
+            description = s("engine_data.description").ifEmpty {
+                ((o["engine_data"] as? JsonObject)?.get("description") as? JsonPrimitive)?.contentOrNull.orEmpty()
+            },
             autoAction = s("auto_action_name").takeIf { it != "unknown" }.orEmpty(),
             deviceName = s("device_name"), deviceSerial = s("serial_number"),
             processChain = chain,
             processId = s("process_id").replace(",", ""),
             integrity = s("integrity_level").takeIf { it != "undefined" }.orEmpty(),
             signer = s("image_signer").ifEmpty { s("signer") },
-        ).takeIf { id.isNotEmpty() } ?: error("alert without id")
+        ).also { if (s("alert_id").isEmpty() && s("_id").isEmpty() && s("@timestamp").isEmpty() && s("rule_name").isEmpty()) error("not an alert") }
     }
 
     private fun JsonElement?.asList(): List<JsonElement> = when (this) {
