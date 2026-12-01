@@ -40,6 +40,17 @@ interface VulnsService {
         @Query("severity") severity: String? = null, @Query("priority") priority: String? = null,
         @Query("status") status: String? = null, @Query("hostname") hostname: String? = null,
     ): ResponseBody
+    /** Software inventory: {software, total}. */
+    @GET("api/v1/vulns/inventory")
+    suspend fun inventory(
+        @Query("limit") limit: Int, @Query("offset") offset: Int,
+        @Query("hostname") hostname: String? = null, @Query("search") search: String? = null,
+    ): ResponseBody
+    /** Vulnerable applications ranked by exposure: {apps, total}. */
+    @GET("api/v1/vulns/apps")
+    suspend fun apps(@Query("limit") limit: Int, @Query("offset") offset: Int, @Query("hostname") hostname: String? = null): ResponseBody
+    /** Recent vulnerability scans across hosts: array or {scans}. */
+    @GET("api/v1/vulns/scans") suspend fun scans(@Query("hostname") hostname: String? = null): ResponseBody
 }
 
 /** Custom IOA: rules and rule groups (read-only; create/update/delete exist in the console but are not used here). */

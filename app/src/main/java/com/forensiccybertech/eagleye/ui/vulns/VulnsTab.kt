@@ -1,5 +1,7 @@
 package com.forensiccybertech.eagleye.ui.vulns
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -141,7 +143,7 @@ class VulnsViewModel(private val app: EagleEyeApp) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun VulnsTab(app: EagleEyeApp) {
+private fun FindingsScreen(app: EagleEyeApp) {
     val vm: VulnsViewModel = viewModel(factory = viewModelFactory { initializer { VulnsViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     var kevOnly by remember { mutableStateOf(false) }
@@ -270,6 +272,25 @@ private fun FindingCard(f: Finding) {
             if (f.hostname.isNotEmpty()) Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Text("Affected host:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(f.hostname, style = MonoSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+/** Vulnerabilities section, mirroring the console's tabs: Findings, Software inventory, Vulnerable apps, Scan activity. */
+@Composable
+fun VulnsTab(app: EagleEyeApp) {
+    var section by rememberSaveable { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+            com.forensiccybertech.eagleye.ui.components.SegmentedTabs(listOf("Findings", "Software", "Apps", "Scans"), section) { section = it }
+        }
+        Box(Modifier.weight(1f)) {
+            when (section) {
+                0 -> FindingsScreen(app)
+                1 -> SoftwareScreen(app)
+                2 -> AppsScreen(app)
+                else -> ScansScreen(app)
             }
         }
     }

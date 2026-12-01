@@ -71,6 +71,8 @@ Appearance: Theme (System / Light / Dark) in the top-bar menu, remembered across
 | Quarantine Files / Suspend Process / Kill Process / Registry Deletions (`/endpoint-security/...`): severity dropdown, search, paging | `/api/v1/actions?offset&limit&sort_by=occurred_at&sort_order=desc&action_type=quarantine_file\|suspend_process\|kill_process\|delete_registry_value[&severity&search]` |
 Shapes (`{rules,total}`, `{actions,total}`, group `rule_count`/`agent_count`) come from the console JS and are unverified live.
 
+Vulns sub-tabs (all GET, fields copied from the console's own pages): Findings (above), Software `GET /api/v1/vulns/inventory?limit&offset&search` -> `{software,total}` (hostname, display_name, version, publisher, install_date, registry_source), Apps `GET /api/v1/vulns/apps?limit&offset` -> `{apps,total}` (display_name, installed_version, worst_severity, max_cvss, cve_count, open_count, patched_count, kev_count, affected_hosts), Scans `GET /api/v1/vulns/scans` -> array or `{scans}` (hostname, agent_id, scanned_at, software_count, has_changed, trigger). Page size 50 like the console. The console also filters these by `hostname`; the app does not yet.
+
 Write actions (the only ones, all on the Custom IOA pages; bodies copied from the console API client, **unverified against a live server**):
 | Action | Call |
 |---|---|
@@ -90,7 +92,7 @@ Every device action asks for confirmation first. Paths come from the console bun
 Other additions: tapping an alert notification opens that alert (`GET /api/v1/alerts/{id}`); Export alerts/devices as CSV from the menu (`format=csv`, shared via the Android share sheet, cached file deleted on the next export); FLAG_SECURE blocks screenshots and recents thumbnails; auto sign-out after 15 minutes idle; GitHub Actions workflow builds a debug APK and runs unit tests.
 Regexes are only checked on the device (Kotlin `Regex`); the server's `POST /custom-rules/validate-regex` is not called.
 
-Not included: vulnerability inventory/apps/scans, Removable Device page, notification recipients, isolation policy (not in the console bundle), force-uninstall and bulk actions, alert triage (no API found), FCM push (needs backend), multi-tenant switching, certificate pinning.
+Not included: Removable Device page, notification recipients, isolation policy (not in the console bundle), force-uninstall and bulk actions, alert triage (no API found), FCM push (needs backend), multi-tenant switching, certificate pinning.
 
 ## Status
 Source complete for login + alerts; **not yet built or tested** (no Android SDK on the dev machine). Pending: stats/hosts/groups screens (need endpoint + sample JSON), test evidence.
