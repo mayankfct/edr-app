@@ -49,6 +49,7 @@ interface IoaService {
     @GET("api/v1/custom-rules/event-types") suspend fun eventTypes(): ResponseBody
     @GET("api/v1/custom-rules/{id}") suspend fun rule(@retrofit2.http.Path("id") id: String): ResponseBody
     @GET("api/v1/custom-rule-groups") suspend fun groups(): ResponseBody
+    @GET("api/v1/custom-rules/fields") suspend fun fields(@Query("event_type") eventType: String): ResponseBody
 }
 
 /** Endpoint-security action logs: action_type = quarantine_file | suspend_process | kill_process | delete_registry_value. */

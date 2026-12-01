@@ -18,6 +18,13 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -88,7 +95,7 @@ fun SectionCard(
     trailing: (@Composable () -> Unit)? = null, content: @Composable ColumnScope.() -> Unit,
 ) {
     val e = Eagle.colors
-    Card(modifier.fillMaxWidth(), shape = CardShape, colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
+    Card(modifier.fillMaxWidth().interactive(shape = CardShape), shape = CardShape, colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(Modifier.width(3.dp).height(18.dp).background(accent, RoundedCornerShape(2.dp)))
@@ -117,7 +124,7 @@ fun KpiCard(
 ) {
     val e = Eagle.colors
     Card(
-        modifier, shape = CardShape,
+        modifier.interactive(shape = CardShape), shape = CardShape,
         colors = CardDefaults.cardColors(containerColor = container ?: e.card),
         border = BorderStroke(1.dp, borderColor ?: e.border),
     ) {
@@ -165,8 +172,13 @@ fun Modifier.interactive(onClick: (() -> Unit)? = null, shape: Shape = RoundedCo
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val hovered by src.collectIsHoveredAsState()
-    val scale by animateFloatAsState(if (pressed) 0.98f else 1f, label = "press")
-    val outline by animateColorAsState(if (pressed || hovered) Eagle.colors.glow.copy(alpha = 0.75f) else Color.Transparent, label = "hover")
+    var touching by remember { mutableStateOf(false) }   // finger down on a non-clickable widget
+    val active = pressed || hovered || touching
+    val scale by animateFloatAsState(if (active && !hovered) 0.98f else 1f, label = "press")
+    val outline by animateColorAsState(
+        if (active) Eagle.colors.glow.copy(alpha = 0.75f) else Color.Transparent,
+        animationSpec = tween(if (active) 90 else 380), label = "hover",   // slow fade-out so a quick tap is still visible
+    )
     val haptic = LocalHapticFeedback.current
     return this
         .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -176,7 +188,15 @@ fun Modifier.interactive(onClick: (() -> Unit)? = null, shape: Shape = RoundedCo
         .then(
             if (onClick != null) Modifier.clickable(interactionSource = src, indication = LocalIndication.current) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onClick()
-            } else Modifier
+            } else Modifier.pointerInput(Unit) {
+                // Observe only (never consume) so scrolling and child clicks keep working.
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    touching = true
+                    waitForUpOrCancellation()
+                    touching = false
+                }
+            }
         )
 }
 

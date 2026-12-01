@@ -1,0 +1,86 @@
+package com.forensiccybertech.eagleye.network
+
+import com.forensiccybertech.eagleye.BuildConfig
+import com.forensiccybertech.eagleye.data.FieldRegex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+
+/** The server (or the local guard) rejected a change; [message] is safe to show to the user. */
+class WriteException(val code: Int, override val message: String) : IOException(message)
+
+data class RuleInput(
+    val title: String, val description: String, val eventType: String, val severity: String, val status: String,
+    val autoAction: String, val groupId: String?, val conditions: List<FieldRegex>, val exclusions: List<FieldRegex>,
+)
+
+/**
+ * Create / edit / delete Custom IOA rules and rule groups, the only write calls in the app (see [isAllowedIoaWrite]).
+ * Paths and bodies come from the console's own API client: POST/PUT/DELETE /api/v1/custom-rules[/{id}] and
+ * /api/v1/custom-rule-groups[/{id}]. The console sends from the app origin, so we send that Origin header too.
+ */
+class IoaWriter(private val http: OkHttpClient) {
+    private val json = "application/json".toMediaType()
+    private val origin = "https://${BuildConfig.APP_HOST}"
+    private val base = BuildConfig.BASE_URL.trimEnd('/')
+
+    private suspend fun send(method: String, path: String, body: JsonElement?): String = withContext(Dispatchers.IO) {
+        val rb = if (body == null) (if (method == "DELETE") null else "".toRequestBody(json)) else body.toString().toRequestBody(json)
+        val req = Request.Builder().url(base + path).header("Origin", origin).method(method, rb).build()
+        http.newCall(req).execute().use { r ->
+            val text = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw WriteException(r.code, explain(r.code, text))
+            text
+        }
+    }
+
+    private fun explain(code: Int, body: String): String {
+        val detail = runCatching {
+            val o = Json.parseToJsonElement(body) as JsonObject
+            listOf("error", "message", "detail").firstNotNullOfOrNull { (o[it] as? JsonPrimitive)?.takeIf { p -> p !is JsonNull }?.content }
+        }.getOrNull()
+        return when {
+            code == 401 -> "Session expired. Sign in again."
+            code == 403 -> "You don't have permission to change this."
+            code == 405 -> "This change isn't allowed from the app."
+            code == 409 -> detail ?: "Already exists."
+            code in 400..499 -> detail ?: "The server rejected the request ($code)."
+            else -> "Server error ($code). Try again shortly."
+        }
+    }
+
+    suspend fun createGroup(name: String, description: String) =
+        send("POST", "/api/v1/custom-rule-groups", buildJsonObject { put("name", name); put("description", description) })
+    suspend fun updateGroup(id: String, name: String, description: String) =
+        send("PUT", "/api/v1/custom-rule-groups/$id", buildJsonObject { put("name", name); put("description", description) })
+    suspend fun deleteGroup(id: String) = send("DELETE", "/api/v1/custom-rule-groups/$id", null)
+
+    suspend fun createRule(r: RuleInput) = send("POST", "/api/v1/custom-rules", body(r))
+    suspend fun updateRule(id: String, r: RuleInput) = send("PUT", "/api/v1/custom-rules/$id", body(r))
+    suspend fun setRuleStatus(id: String, status: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("status", status) })
+    suspend fun moveRule(id: String, groupId: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("group_id", groupId) })
+    suspend fun deleteRule(id: String) = send("DELETE", "/api/v1/custom-rules/$id", null)
+
+    private fun pairs(l: List<FieldRegex>) = JsonArray(l.map { c -> buildJsonObject { put("field", c.field); put("regex", c.regex) } })
+
+    private fun body(r: RuleInput) = buildJsonObject {
+        put("title", r.title); put("description", r.description); put("event_type", r.eventType)
+        put("severity", r.severity); put("status", r.status)
+        if (r.autoAction.isNotEmpty()) put("auto_action", r.autoAction)
+        r.groupId?.let { put("group_id", it) }
+        put("conditions", pairs(r.conditions))
+        put("exclusions", pairs(r.exclusions))
+    }
+}

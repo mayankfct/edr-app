@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Only permissions needed: network access + connectivity state. No notifications, no background services. -->
+    <!-- Network access + connectivity state; notifications are opt-in (see below). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Only requested at runtime when the user turns on alert notifications. -->

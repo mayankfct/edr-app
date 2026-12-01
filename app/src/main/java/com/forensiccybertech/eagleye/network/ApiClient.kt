@@ -23,18 +23,29 @@ val AUTH_ORIGIN = "https://${BuildConfig.AUTH_HOST}"
 /** The only POSTs the app may send: sign-in, silent token refresh, sign-out (all on the auth host). */
 private val AUTH_POST_PATHS = setOf("/api/auth/login", "/api/refresh", "/api/logout")
 
+/** Custom IOA management (rules and rule groups) is the only thing the app may write; endpoint actions stay read-only. */
+private val WRITE_PREFIXES = listOf("/api/v1/custom-rules", "/api/v1/custom-rule-groups")
+private val WRITE_METHODS = setOf("POST", "PUT", "DELETE")
+
+/** True for create/update/delete calls on Custom IOA rules and groups (the USB-block shortcut is excluded). */
+fun isAllowedIoaWrite(method: String, path: String): Boolean =
+    method in WRITE_METHODS && !path.startsWith("/api/v1/custom-rules/usb-block") &&
+        WRITE_PREFIXES.any { path == it || path.startsWith("$it/") }
+
 /**
- * Enforces the read-only release: GET/HEAD are allowed, and POST only to the three auth endpoints above.
- * Anything else is rejected locally with a synthetic 405 and never leaves the device.
+ * Allow-list guard: GET/HEAD are always allowed; POST only to the three auth endpoints above; POST/PUT/DELETE only to
+ * the Custom IOA rule and group endpoints on the app host. Everything else (isolate, uninstall, restore, ...) is rejected
+ * locally with a synthetic 405 and never leaves the device.
  */
-class ReadOnlyGuard(private val authHost: String = BuildConfig.AUTH_HOST) : Interceptor {
+class ReadOnlyGuard(private val authHost: String = BuildConfig.AUTH_HOST, private val appHost: String = BuildConfig.APP_HOST) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val req = chain.request()
         val ok = req.method == "GET" || req.method == "HEAD" ||
-            (req.method == "POST" && req.url.host == authHost && req.url.encodedPath in AUTH_POST_PATHS)
+            (req.method == "POST" && req.url.host == authHost && req.url.encodedPath in AUTH_POST_PATHS) ||
+            (req.url.host == appHost && isAllowedIoaWrite(req.method, req.url.encodedPath))
         if (ok) return chain.proceed(req)
         return Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(405)
-            .message("Blocked: client is read-only")
+            .message("Blocked: action not permitted in this client")
             .body("".toResponseBody("text/plain".toMediaType())).build()
     }
 }
@@ -100,4 +111,6 @@ class ApiClient(jar: EncryptedCookieJar, session: SessionManager) {
     val vulns: VulnsService = retrofit.create(VulnsService::class.java)
     val ioa: IoaService = retrofit.create(IoaService::class.java)
     val actions: ActionsService = retrofit.create(ActionsService::class.java)
+    /** Create/edit/delete for Custom IOA rules and groups; the only writes the guard allows. */
+    val writer = IoaWriter(http)
 }

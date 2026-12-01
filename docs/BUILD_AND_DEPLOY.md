@@ -27,7 +27,7 @@ Requirements: Android Studio Ladybug+ (bundles JDK 17/21), Android SDK 35. Open 
 ## Security design
 - Token encrypted with AES-256-GCM, non-exportable Android Keystore key; backups disabled.
 - HTTPS only, system CA trust, no cleartext.
-- `ReadOnlyGuard` blocks every non-GET request except the auth POST, locally (unit-tested).
+- `ReadOnlyGuard` is an allow-list enforced locally (unit-tested): GET/HEAD, the three auth POSTs, and POST/PUT/DELETE only for Custom IOA rules and groups. Isolate, uninstall, restore and every other write is blocked on the device.
 - 401 with a stored token wipes the token and returns to login ("session expired").
 - Permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, and `POST_NOTIFICATIONS` (asked only when the user enables alert notifications in the ⋮ menu). Opt-in alert notifications poll the same read-only alerts API: every 30 s while the app is open, ~15 min in the background via WorkManager (Android's minimum; may be delayed by battery saver). Lock-screen content is hidden. Real-time push would need backend support (FCM) and is not implemented.
 - Release: R8 minification and resource shrinking enabled.
@@ -71,7 +71,18 @@ Appearance: Theme (System / Light / Dark) in the top-bar menu, remembered across
 | Quarantine Files / Suspend Process / Kill Process / Registry Deletions (`/endpoint-security/...`): severity dropdown, search, paging | `/api/v1/actions?offset&limit&sort_by=occurred_at&sort_order=desc&action_type=quarantine_file\|suspend_process\|kill_process\|delete_registry_value[&severity&search]` |
 Shapes (`{rules,total}`, `{actions,total}`, group `rule_count`/`agent_count`) come from the console JS and are unverified live.
 
-Not included: vulnerability inventory/apps/scans, Removable Device page, notification recipients, and any write action (create/edit/delete rules, isolate, uninstall, restore...).
+Write actions (the only ones, all on the Custom IOA pages; bodies copied from the console API client, **unverified against a live server**):
+| Action | Call |
+|---|---|
+| New / edit group | `POST /api/v1/custom-rule-groups` / `PUT /api/v1/custom-rule-groups/{id}` body `{name, description}` |
+| Delete group | `DELETE /api/v1/custom-rule-groups/{id}` |
+| New / edit rule | `POST /api/v1/custom-rules` / `PUT /api/v1/custom-rules/{id}` body `{title, description, event_type, severity, status, auto_action, group_id, conditions:[{field,regex}], exclusions:[{field,regex}]}` |
+| Enable/disable, move to group | `PUT /api/v1/custom-rules/{id}` body `{status}` / `{group_id}` (partial update, as the console does) |
+| Delete rule | `DELETE /api/v1/custom-rules/{id}` |
+| Field suggestions in the rule form | `GET /api/v1/custom-rules/fields?event_type=` |
+Regexes are only checked on the device (Kotlin `Regex`); the server's `POST /custom-rules/validate-regex` is not called.
+
+Not included: vulnerability inventory/apps/scans, Removable Device page, notification recipients, isolation policy, agent-to-group assignment, the USB-block shortcut, and every response action (isolate, uninstall, restore...).
 
 ## Status
 Source complete for login + alerts; **not yet built or tested** (no Android SDK on the dev machine). Pending: stats/hosts/groups screens (need endpoint + sample JSON), test evidence.

@@ -25,6 +25,16 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Rule
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material3.Button
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
+import com.forensiccybertech.eagleye.network.RuleInput
+import com.forensiccybertech.eagleye.network.WriteException
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -79,7 +89,7 @@ import kotlinx.coroutines.launch
 
 private const val PAGE = 25
 
-/** Mirrors the console's sidebar: Custom IOA (Rules, Rule Groups) and Endpoint Security (action logs). All read-only. */
+/** Mirrors the console's sidebar: Custom IOA (Rules, Rule Groups) and Endpoint Security (action logs). Rules and groups are editable; action logs are view-only. */
 private enum class Route(val title: String, val hint: String, val icon: ImageVector, val actionType: String? = null) {
     Rules("Custom Rules", "Custom IOA detection rules", Icons.Filled.Rule),
     Groups("Rule Groups", "Custom IOA groups and assigned devices", Icons.Filled.FolderCopy),
@@ -111,7 +121,7 @@ private fun Menu(onPick: (Route) -> Unit) {
         items(Route.entries.filter { it.actionType == null }) { MenuRow(it) { onPick(it) } }
         item { Section("ENDPOINT SECURITY") }
         items(Route.entries.filter { it.actionType != null }) { MenuRow(it) { onPick(it) } }
-        item { Text("Read-only view. Creating, editing or deleting rules and actions is only available in the web console.",
+        item { Text("Rules and groups can be created, edited and deleted here. Endpoint action logs are view-only.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp)) }
     }
 }
@@ -146,7 +156,16 @@ data class RulesUi(
     val rules: List<IoaRule> = emptyList(), val total: Int = 0, val loading: Boolean = true, val loadingMore: Boolean = false, val error: String? = null,
     val status: String? = null, val eventType: String? = null, val groupId: String? = null,
     val eventTypes: List<String> = emptyList(), val groups: List<RuleGroup> = emptyList(), val details: Map<String, IoaRule> = emptyMap(),
+    val busy: Boolean = false, val actionError: String? = null, val notice: String? = null,
 )
+
+/** Runs one write call; on success shows [done] and reloads, on failure keeps the dialog open with the server's message. */
+private suspend fun <T> writing(set: (busy: Boolean, error: String?, notice: String?) -> Unit, done: String, block: suspend () -> T): Boolean {
+    set(true, null, null)
+    return try { block(); set(false, null, done); true }
+    catch (e: CancellationException) { throw e }
+    catch (e: Exception) { set(false, (e as? WriteException)?.message ?: "Couldn't reach the server. Check your connection.", null); false }
+}
 
 class RulesViewModel(private val app: EagleEyeApp) : ViewModel() {
     private val _ui = MutableStateFlow(RulesUi())
@@ -180,12 +199,47 @@ class RulesViewModel(private val app: EagleEyeApp) : ViewModel() {
         }
     }
 
+    private fun mark(busy: Boolean, error: String?, notice: String?) { _ui.value = _ui.value.copy(busy = busy, actionError = error, notice = notice) }
+    fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
+    fun clearError() { _ui.value = _ui.value.copy(actionError = null) }
+    suspend fun fields(eventType: String) = IoaParser.fields(app.api.ioa.fields(eventType).use { it.string() })
+
+    private fun afterWrite(id: String?) {
+        if (id != null) _ui.value = _ui.value.copy(details = _ui.value.details - id)
+        refresh()
+    }
+
+    /** Create ([id] = null) or update a rule. [onDone] runs only on success so the editor can close. */
+    fun save(id: String?, input: RuleInput, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val ok = writing(::mark, if (id == null) "Rule created" else "Rule updated") {
+                if (id == null) app.api.writer.createRule(input) else app.api.writer.updateRule(id, input)
+            }
+            if (ok) { afterWrite(id); onDone() }
+        }
+    }
+
+    fun toggle(r: IoaRule) {
+        val next = if (r.status == "active") "disable" else "active"
+        viewModelScope.launch { if (writing(::mark, if (next == "active") "Rule enabled" else "Rule disabled") { app.api.writer.setRuleStatus(r.id, next) }) afterWrite(r.id) }
+    }
+
+    fun move(r: IoaRule, groupId: String) {
+        viewModelScope.launch { if (writing(::mark, "Rule moved") { app.api.writer.moveRule(r.id, groupId) }) afterWrite(r.id) }
+    }
+
+    fun delete(r: IoaRule) {
+        viewModelScope.launch { if (writing(::mark, "Rule deleted") { app.api.writer.deleteRule(r.id) }) afterWrite(r.id) }
+    }
+
     /** Conditions, exclusions and MITRE mapping come from the single-rule endpoint, fetched when a card is expanded. */
-    fun loadDetail(id: String) {
+    fun loadDetail(id: String, onFail: () -> Unit = {}) {
         if (_ui.value.details.containsKey(id)) return
         viewModelScope.launch {
-            runCatching { IoaParser.ruleDetail(app.api.ioa.rule(id).use { it.string() }) }
-                .getOrNull()?.let { _ui.value = _ui.value.copy(details = _ui.value.details + (id to it)) }
+            val d = try { IoaParser.ruleDetail(app.api.ioa.rule(id).use { it.string() }) }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (d != null) _ui.value = _ui.value.copy(details = _ui.value.details + (id to d))
+            else { _ui.value = _ui.value.copy(notice = "Couldn't load rule details. Try again."); onFail() }
         }
     }
 }
@@ -196,8 +250,28 @@ private fun RulesScreen(app: EagleEyeApp) {
     val vm: RulesViewModel = viewModel(factory = viewModelFactory { initializer { RulesViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     val e = Eagle.colors
+    val ctx = LocalContext.current
+    var creating by remember { mutableStateOf(false) }
+    var editId by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<IoaRule?>(null) }
+    LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.clearNotice() } }
+    LaunchedEffect(editId) { editId?.let { id -> vm.loadDetail(id) { editId = null } } }
+    val editing = editId?.let { ui.details[it] }
+    if (creating || editing != null) {
+        RuleEditorDialog(
+            initial = editing, eventTypes = ui.eventTypes, groups = ui.groups, loadFields = vm::fields, busy = ui.busy, error = ui.actionError,
+            onSave = { input -> vm.save(editing?.id, input) { creating = false; editId = null } },
+            onDismiss = { creating = false; editId = null; vm.clearError() },
+        )
+    }
+    deleting?.let { r ->
+        ConfirmDialog("Delete rule", "Delete \"${r.title}\"? This cannot be undone.", "Delete", { vm.delete(r); deleting = null }, { deleting = null })
+    }
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
+            item {
+                Button({ creating = true }, Modifier.fillMaxWidth()) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New rule") }
+            }
             item {
                 val active = ui.rules.count { it.status == "active" }
                 KpiCard("Custom IOA rules", fmt(ui.total), MaterialTheme.colorScheme.primary, Modifier.fillMaxWidth(),
@@ -214,15 +288,22 @@ private fun RulesScreen(app: EagleEyeApp) {
                 }
             }
             ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
+            if (!creating && editId == null) ui.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             if (ui.rules.isEmpty() && !ui.loading && ui.error == null) item { Text("No custom rules match the current filters.") }
-            items(ui.rules, key = { it.id }) { RuleCard(it, ui.details[it.id], onExpand = { id -> vm.loadDetail(id) }) }
+            items(ui.rules, key = { it.id }) { r ->
+                RuleCard(r, ui.details[r.id], ui.groups, ui.busy, onExpand = { id -> vm.loadDetail(id) },
+                    onToggle = { vm.toggle(r) }, onEdit = { editId = r.id }, onDelete = { deleting = r }, onMove = { g -> vm.move(r, g) })
+            }
             item { LoadMore(ui.rules.size < ui.total, ui.loadingMore, vm::loadMore) }
         }
     }
 }
 
 @Composable
-private fun RuleCard(r: IoaRule, detail: IoaRule?, onExpand: (String) -> Unit) {
+private fun RuleCard(
+    r: IoaRule, detail: IoaRule?, groups: List<RuleGroup>, busy: Boolean, onExpand: (String) -> Unit,
+    onToggle: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, onMove: (String) -> Unit,
+) {
     val e = Eagle.colors
     var open by rememberSaveable(r.id) { mutableStateOf(false) }
     val active = r.status == "active"
@@ -253,6 +334,12 @@ private fun RuleCard(r: IoaRule, detail: IoaRule?, onExpand: (String) -> Unit) {
                     if (d.conditions.isNotEmpty()) LabeledBlock("Detection conditions", d.conditions.joinToString("\n"))
                     if (d.exclusions.isNotEmpty()) LabeledBlock("Exclusions", d.exclusions.joinToString("\n"))
                     LabeledBlock("Rule ID", r.id)
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onToggle, enabled = !busy) { Text(if (active) "Disable" else "Enable") }
+                        OutlinedButton(onEdit, enabled = !busy) { Icon(Icons.Filled.Edit, null, Modifier.size(16.dp)); Text("  Edit") }
+                        DropdownChip("Move to", "group", groups.filter { it.id !in d.groupIds }.map { it.id to it.name }, { it?.let(onMove) })
+                        TextButton(onDelete, enabled = !busy) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                    }
                 }
             }
         }
@@ -261,7 +348,10 @@ private fun RuleCard(r: IoaRule, detail: IoaRule?, onExpand: (String) -> Unit) {
 
 // ───────────────────────── Rule groups ─────────────────────────
 
-data class GroupsUi(val groups: List<RuleGroup> = emptyList(), val loading: Boolean = true, val error: String? = null)
+data class GroupsUi(
+    val groups: List<RuleGroup> = emptyList(), val loading: Boolean = true, val error: String? = null,
+    val busy: Boolean = false, val actionError: String? = null, val notice: String? = null,
+)
 
 class GroupsViewModel(private val app: EagleEyeApp) : ViewModel() {
     private val _ui = MutableStateFlow(GroupsUi())
@@ -270,10 +360,27 @@ class GroupsViewModel(private val app: EagleEyeApp) : ViewModel() {
     fun refresh() {
         viewModelScope.launch {
             _ui.value = _ui.value.copy(loading = true, error = null)
-            try { _ui.value = GroupsUi(IoaParser.groups(app.api.ioa.groups().use { it.string() }), loading = false) }
+            try { _ui.value = _ui.value.copy(groups = IoaParser.groups(app.api.ioa.groups().use { it.string() }), loading = false) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { _ui.value = _ui.value.copy(loading = false, error = errorMessage(e)) }
         }
+    }
+
+    private fun mark(busy: Boolean, error: String?, notice: String?) { _ui.value = _ui.value.copy(busy = busy, actionError = error, notice = notice) }
+    fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
+    fun clearError() { _ui.value = _ui.value.copy(actionError = null) }
+
+    fun save(id: String?, name: String, desc: String, onDone: () -> Unit) {
+        viewModelScope.launch {
+            val ok = writing(::mark, if (id == null) "Group created" else "Group updated") {
+                if (id == null) app.api.writer.createGroup(name, desc) else app.api.writer.updateGroup(id, name, desc)
+            }
+            if (ok) { refresh(); onDone() }
+        }
+    }
+
+    fun delete(g: RuleGroup) {
+        viewModelScope.launch { if (writing(::mark, "Group deleted") { app.api.writer.deleteGroup(g.id) }) refresh() }
     }
 }
 
@@ -283,8 +390,19 @@ private fun GroupsScreen(app: EagleEyeApp) {
     val vm: GroupsViewModel = viewModel(factory = viewModelFactory { initializer { GroupsViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     val e = Eagle.colors
+    val ctx = LocalContext.current
+    var dialog by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<RuleGroup?>(null) }
+    var deleting by remember { mutableStateOf<RuleGroup?>(null) }
+    LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.clearNotice() } }
+    if (dialog) GroupDialog(editing, ui.busy, ui.actionError, { n, d -> vm.save(editing?.id, n, d) { dialog = false; editing = null } }, { dialog = false; editing = null; vm.clearError() })
+    deleting?.let { g ->
+        ConfirmDialog("Delete group", "Delete \"${g.name}\"? Rules and devices assigned to it lose this group. This cannot be undone.", "Delete",
+            { vm.delete(g); deleting = null }, { deleting = null })
+    }
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
+            item { Button({ editing = null; dialog = true }, Modifier.fillMaxWidth()) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New group") } }
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     KpiCard("Rule groups", fmt(ui.groups.size), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
@@ -297,7 +415,11 @@ private fun GroupsScreen(app: EagleEyeApp) {
             items(ui.groups, key = { it.id }) { g ->
                 Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(g.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(g.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            IconButton({ editing = g; dialog = true }, enabled = !ui.busy) { Icon(Icons.Filled.Edit, "Edit group") }
+                            IconButton({ deleting = g }, enabled = !ui.busy) { Icon(Icons.Filled.Delete, "Delete group", tint = MaterialTheme.colorScheme.error) }
+                        }
                         if (g.description.isNotEmpty()) Text(g.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MonoPill("${g.ruleCount} RULES")

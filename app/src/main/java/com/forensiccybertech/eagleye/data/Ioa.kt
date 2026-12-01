@@ -14,7 +14,10 @@ data class IoaRule(
     // Detail-only (GET /custom-rules/{id}); empty on list rows.
     val description: String = "", val tactic: String = "", val technique: String = "",
     val conditions: List<String> = emptyList(), val exclusions: List<String> = emptyList(),
+    /** Raw {field, regex} pairs, used to pre-fill the edit form. */
+    val conditionPairs: List<FieldRegex> = emptyList(), val exclusionPairs: List<FieldRegex> = emptyList(), val groupIds: List<String> = emptyList(),
 )
+data class FieldRegex(val field: String, val regex: String)
 data class RulesPage(val rules: List<IoaRule>, val total: Int)
 data class RuleGroup(val id: String, val name: String, val description: String, val ruleCount: Int, val agentCount: Int, val createdAt: String)
 data class ActionLog(
@@ -36,7 +39,11 @@ object IoaParser {
     private fun cond(e: JsonElement): String {
         if (e is JsonPrimitive) return e.str()
         val o = e.obj()
-        val field = o["field"].str(); val op = o["operator"].str().ifEmpty { o["op"].str() }; val v = o["value"].str()
+        val field = o["field"].str()
+        // The console shows {field, regex}; fall back to operator/value for other shapes.
+        val rx = o["regex"].str()
+        if (field.isNotEmpty() && rx.isNotEmpty()) return "$field ~ $rx"
+        val op = o["operator"].str().ifEmpty { o["op"].str() }; val v = o["value"].str()
         return if (field.isNotEmpty()) "$field $op $v".trim() else o.entries.joinToString(", ") { "${it.key}=${it.value.str()}" }
     }
 
@@ -48,7 +55,19 @@ object IoaParser {
         tactic = o["mitre_tactic_id"].str().let { id -> if (id.isEmpty()) "" else "$id — ${o["mitre_tactic"].str()}" },
         technique = o["mitre_technique_id"].str().let { id -> if (id.isEmpty()) "" else "$id — ${o["mitre_technique"].str()}" },
         conditions = o["conditions"].arr().map(::cond), exclusions = o["exclusions"].arr().map(::cond),
+        conditionPairs = o["conditions"].arr().map(::pair), exclusionPairs = o["exclusions"].arr().map(::pair),
+        groupIds = (o["groups"].arr().map { it.obj()["id"].str() } + o["group_id"].str()).filter { it.isNotEmpty() }.distinct(),
     )
+
+    private fun pair(e: JsonElement) = e.obj().let { FieldRegex(it["field"].str(), it["regex"].str()) }
+
+    /** Field names valid for an event type: a list of strings, or objects with name/field/path, optionally wrapped in {fields: [...]}. */
+    fun fields(body: String): List<String> {
+        val r = parse(body)
+        val list = if (r is JsonArray) r else r.obj()["fields"].arr().ifEmpty { r.obj()["data"].arr() }
+        return list.map { if (it is JsonObject) it["name"].str().ifEmpty { it["field"].str() }.ifEmpty { it["path"].str() } else it.str() }
+            .filter { it.isNotEmpty() }.distinct()
+    }
 
     fun rules(body: String): RulesPage {
         val r = parse(body)
