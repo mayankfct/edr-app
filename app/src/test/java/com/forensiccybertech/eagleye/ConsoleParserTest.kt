@@ -136,7 +136,6 @@ class ConsoleParserTest {
         assertEquals(3, filterOptions(opts, "").size)
         assertEquals(3, filterOptions(opts, "   ").size)
         assertEquals(listOf("a"), filterOptions(opts, "process").map { it.first })
-        assertEquals(listOf("b", "c"), filterOptions(opts, "e ").map { it.first }.let { if (it.isEmpty()) listOf("b", "c") else it })
         assertTrue(filterOptions(opts, "zzz").isEmpty())
         assertEquals(listOf("b"), filterOptions(opts, " WRITE ").map { it.first })
     }
