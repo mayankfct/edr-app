@@ -146,8 +146,7 @@ fun LoginScreen(app: EagleEyeApp, sessionExpired: Boolean) = EagleEyeTheme(darkT
                 Text("Email or username", fontWeight = FontWeight.SemiBold, color = Color(0xFFD4E4FA))
                 val focus = androidx.compose.ui.platform.LocalFocusManager.current
                 OutlinedTextField(
-                    identifier, { identifier = it.replace("
-", "") }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
+                    identifier, { identifier = it }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
                     isError = ui.error != null,
                     placeholder = { Text("analyst@company.com or username") }, leadingIcon = { Icon(Icons.Filled.Person, null, tint = Color(0xFFB8C7DD)) },
                     trailingIcon = if (identifier.isNotEmpty()) ({ IconButton({ identifier = "" }) { Icon(Icons.Filled.Close, "Clear", tint = Color(0xFFB8C7DD)) } }) else null,
