@@ -16,6 +16,7 @@ import com.forensiccybertech.eagleye.MainActivity
 import com.forensiccybertech.eagleye.data.Alert
 
 object AlertNotifier {
+    const val EXTRA_ALERT_ID = "alert_id"
     private const val CHANNEL = "alerts"
     private const val GROUP = "eagleye_alerts"
     private const val SUMMARY_ID = 1
@@ -36,10 +37,13 @@ object AlertNotifier {
     fun post(ctx: Context, alerts: List<Alert>) {
         if (alerts.isEmpty() || !canPost(ctx)) return
         val nm = NotificationManagerCompat.from(ctx)
-        val open = PendingIntent.getActivity(
-            ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+        fun openIntent(alertId: String?) = PendingIntent.getActivity(
+            ctx, alertId?.hashCode() ?: 0,
+            Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                .apply { if (alertId != null) putExtra(EXTRA_ALERT_ID, alertId) },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val open = openIntent(null)
         // On the lock screen show only a generic line; rule names and hostnames appear once the device is unlocked.
         val generic = NotificationCompat.Builder(ctx, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentTitle("EaglEye security alert").setContentText("Unlock to view").build()
@@ -49,7 +53,7 @@ object AlertNotifier {
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle("${a.severity.uppercase()} · ${a.ruleName.ifEmpty { "New alert" }}")
                 .setContentText(listOf(a.hostname, a.processName).filter { it.isNotEmpty() }.joinToString(" · "))
-                .setContentIntent(open).setAutoCancel(true)
+                .setContentIntent(openIntent(a.id)).setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH).setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(generic)
                 .setGroup(GROUP).build()

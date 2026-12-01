@@ -27,6 +27,16 @@ class EagleEyeApp : Application() {
         com.forensiccybertech.eagleye.notify.NotificationScheduler.sync(this, notifications.enabled.value)
     }
 
+    /** Alert id from a tapped notification, consumed by MainScaffold. */
+    val pendingAlertId = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    @Volatile var lastActiveMs: Long = System.currentTimeMillis()
+
+    /** Sign out everywhere: stop notifications, tell the server, wipe local session. */
+    suspend fun signOut() {
+        setNotifications(false)
+        auth.logout()
+    }
+
     /** Turns alert notifications on/off together with the background schedule. Signing out also calls this with false. */
     fun setNotifications(on: Boolean) {
         notifications.setEnabled(on)

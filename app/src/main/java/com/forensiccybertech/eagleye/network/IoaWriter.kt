@@ -27,7 +27,7 @@ data class RuleInput(
 )
 
 /**
- * Create / edit / delete Custom IOA rules and rule groups, the only write calls in the app (see [isAllowedIoaWrite]).
+ * Custom IOA rule/group management and the console's device actions: the only write calls in the app (see [isAllowedWrite]).
  * Paths and bodies come from the console's own API client: POST/PUT/DELETE /api/v1/custom-rules[/{id}] and
  * /api/v1/custom-rule-groups[/{id}]. The console sends from the app origin, so we send that Origin header too.
  */
@@ -72,6 +72,34 @@ class IoaWriter(private val http: OkHttpClient) {
     suspend fun setRuleStatus(id: String, status: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("status", status) })
     suspend fun moveRule(id: String, groupId: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("group_id", groupId) })
     suspend fun deleteRule(id: String) = send("DELETE", "/api/v1/custom-rules/$id", null)
+    suspend fun usbBlock(serials: List<String>) =
+        send("POST", "/api/v1/custom-rules/usb-block", buildJsonObject { put("whitelist_serials", JsonArray(serials.map { JsonPrimitive(it) })) })
+
+    /** Put devices into / take devices out of a rule group (same calls as the console's group page). */
+    suspend fun assignAgents(groupId: String, agentIds: List<String>) =
+        send("PUT", "/api/v1/custom-rule-groups/$groupId/agents", buildJsonObject { put("agent_ids", JsonArray(agentIds.map { JsonPrimitive(it) })) })
+    suspend fun removeAgents(groupId: String, agentIds: List<String>) =
+        send("DELETE", "/api/v1/custom-rule-groups/$groupId/agents", buildJsonObject { put("agent_ids", JsonArray(agentIds.map { JsonPrimitive(it) })) })
+
+    // Device actions (POST with no body in the console). Each is confirmed by the user in the UI before it is sent.
+    suspend fun isolate(tenant: String, host: String) = send("POST", "/api/v1/tenants/$tenant/hosts/$host/isolate", null)
+    suspend fun unisolate(tenant: String, host: String) = send("POST", "/api/v1/tenants/$tenant/hosts/$host/unisolate", null)
+    suspend fun forceUpdate(tenant: String, host: String) = send("POST", "/api/v1/tenants/$tenant/hosts/$host/force-update", null)
+    suspend fun restartAgent(agent: String) = send("POST", "/api/v1/agents/$agent/restart", null)
+    suspend fun uninstallAgent(agent: String) = send("POST", "/api/v1/agents/$agent/uninstall", null)
+    suspend fun restoreQuarantined(actionId: String, forceOverwrite: Boolean = false) =
+        send("POST", "/api/v1/actions/$actionId/restore", buildJsonObject { put("force_overwrite", forceOverwrite) })
+
+    private var tenantCache: String? = null
+    /** Tenant id for tenant-scoped calls: from the signed-in session on the auth host (GET /api/me), cached. */
+    suspend fun tenantId(): String? = tenantCache ?: withContext(Dispatchers.IO) {
+        runCatching {
+            http.newCall(Request.Builder().url("https://${BuildConfig.AUTH_HOST}/api/me").get().build()).execute().use { r ->
+                val o = Json.parseToJsonElement(r.body?.string().orEmpty()) as JsonObject
+                (o["tenant_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+            }
+        }.getOrNull()?.also { tenantCache = it }
+    }
 
     private fun pairs(l: List<FieldRegex>) = JsonArray(l.map { c -> buildJsonObject { put("field", c.field); put("regex", c.regex) } })
 

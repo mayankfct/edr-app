@@ -31,23 +31,29 @@ class ReadOnlyGuardTest {
         }
     }
 
-    @Test fun onlyIoaRuleAndGroupWritesAreAllowedOnTheAppHost() {
+    @Test fun onlyConsoleManagementWritesAreAllowedOnTheAppHost() {
         MockWebServer().use { s ->
             // The mock server plays the app host; the auth host is something else.
             val client = OkHttpClient.Builder().addInterceptor(ReadOnlyGuard("auth.invalid", s.hostName)).build()
-            repeat(8) { s.enqueue(MockResponse().setResponseCode(200)) }
-            assertEquals(200, code(client, "POST", "/api/v1/custom-rules", s))
-            assertEquals(200, code(client, "PUT", "/api/v1/custom-rules/abc", s))
-            assertEquals(200, code(client, "DELETE", "/api/v1/custom-rules/abc", s))
-            assertEquals(200, code(client, "POST", "/api/v1/custom-rule-groups", s))
-            assertEquals(200, code(client, "PUT", "/api/v1/custom-rule-groups/abc", s))
-            assertEquals(200, code(client, "DELETE", "/api/v1/custom-rule-groups/abc", s))
+            val allowed = listOf(
+                "POST" to "/api/v1/custom-rules", "PUT" to "/api/v1/custom-rules/abc", "DELETE" to "/api/v1/custom-rules/abc",
+                "POST" to "/api/v1/custom-rules/usb-block",
+                "POST" to "/api/v1/custom-rule-groups", "PUT" to "/api/v1/custom-rule-groups/abc", "DELETE" to "/api/v1/custom-rule-groups/abc",
+                "PUT" to "/api/v1/custom-rule-groups/abc/agents", "DELETE" to "/api/v1/custom-rule-groups/abc/agents",
+                "POST" to "/api/v1/tenants/T1/hosts/h1/isolate", "POST" to "/api/v1/tenants/T1/hosts/h1/unisolate",
+                "POST" to "/api/v1/tenants/T1/hosts/h1/force-update", "POST" to "/api/v1/agents/a1/restart",
+                "POST" to "/api/v1/agents/a1/uninstall", "POST" to "/api/v1/actions/x1/restore",
+            )
+            repeat(allowed.size) { s.enqueue(MockResponse().setResponseCode(200)) }
+            for ((m, p) in allowed) assertEquals("$m $p", 200, code(client, m, p, s))
             val before = s.requestCount
-            // Everything else stays blocked: response actions, agent management, the USB shortcut, look-alike prefixes, PATCH.
-            for (path in listOf("/api/v1/agents/1/uninstall", "/api/v1/tenants/T1/hosts/h/isolate", "/api/v1/actions/1/restore",
-                "/api/v1/custom-rules/usb-block", "/api/v1/custom-rules-evil", "/api/v1/notifications/recipients"))
-                assertEquals(path, 405, code(client, "POST", path, s))
-            assertEquals(405, code(client, "PATCH", "/api/v1/custom-rules/abc", s))
+            // Still blocked: force-uninstall, bulk actions, deleting action logs, recipients, look-alike prefixes, wrong verbs, PATCH.
+            for ((m, p) in listOf(
+                "POST" to "/api/v1/agents/a1/force-uninstall", "POST" to "/api/v1/hosts/restart", "POST" to "/api/v1/tenants/T1/hosts/force-update",
+                "DELETE" to "/api/v1/actions/x1/quarantine_file", "POST" to "/api/v1/notifications/recipients",
+                "POST" to "/api/v1/custom-rules-evil", "PUT" to "/api/v1/agents/a1/uninstall", "DELETE" to "/api/v1/tenants/T1/hosts/h1/isolate",
+                "PATCH" to "/api/v1/custom-rules/abc", "POST" to "/api/v1/tenants/T1/hosts/h1/isolate/extra",
+            )) assertEquals("$m $p", 405, code(client, m, p, s))
             assertEquals(before, s.requestCount)
         }
     }

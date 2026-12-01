@@ -1,6 +1,9 @@
 package com.forensiccybertech.eagleye
 
+import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
+import com.forensiccybertech.eagleye.notify.AlertNotifier
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -26,10 +29,19 @@ import com.forensiccybertech.eagleye.ui.theme.ThemeMode
 import com.forensiccybertech.eagleye.util.onlineFlow
 
 class MainActivity : ComponentActivity() {
+    private fun handleIntent(i: Intent?) {
+        i?.getStringExtra(AlertNotifier.EXTRA_ALERT_ID)?.let { (application as EagleEyeApp).pendingAlertId.value = it }
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); handleIntent(intent) }
+    override fun onUserInteraction() { super.onUserInteraction(); (application as EagleEyeApp).lastActiveMs = System.currentTimeMillis() }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
         val app = application as EagleEyeApp
+        // Security console: no screenshots, screen recording or recents thumbnail.
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        handleIntent(intent)
         setContent {
             val mode by app.theme.mode.collectAsStateWithLifecycle()
             val dark = when (mode) { ThemeMode.System -> isSystemInDarkTheme(); ThemeMode.Light -> false; ThemeMode.Dark -> true }

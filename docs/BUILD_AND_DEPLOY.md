@@ -27,7 +27,7 @@ Requirements: Android Studio Ladybug+ (bundles JDK 17/21), Android SDK 35. Open 
 ## Security design
 - Token encrypted with AES-256-GCM, non-exportable Android Keystore key; backups disabled.
 - HTTPS only, system CA trust, no cleartext.
-- `ReadOnlyGuard` is an allow-list enforced locally (unit-tested): GET/HEAD, the three auth POSTs, and POST/PUT/DELETE only for Custom IOA rules and groups. Isolate, uninstall, restore and every other write is blocked on the device.
+- `ReadOnlyGuard` is an allow-list enforced locally (unit-tested): GET/HEAD, the three auth POSTs, Custom IOA writes, and the exact device-action routes below. Force-uninstall, bulk actions and every other write is blocked on the device.
 - 401 with a stored token wipes the token and returns to login ("session expired").
 - Permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, and `POST_NOTIFICATIONS` (asked only when the user enables alert notifications in the ⋮ menu). Opt-in alert notifications poll the same read-only alerts API: every 30 s while the app is open, ~15 min in the background via WorkManager (Android's minimum; may be delayed by battery saver). Lock-screen content is hidden. Real-time push would need backend support (FCM) and is not implemented.
 - Release: R8 minification and resource shrinking enabled.
@@ -80,9 +80,17 @@ Write actions (the only ones, all on the Custom IOA pages; bodies copied from th
 | Enable/disable, move to group | `PUT /api/v1/custom-rules/{id}` body `{status}` / `{group_id}` (partial update, as the console does) |
 | Delete rule | `DELETE /api/v1/custom-rules/{id}` |
 | Field suggestions in the rule form | `GET /api/v1/custom-rules/fields?event_type=` |
+| USB-block rule | `POST /api/v1/custom-rules/usb-block` body `{whitelist_serials:[...]}` |
+| Add device to rule group | `PUT /api/v1/custom-rule-groups/{id}/agents` body `{agent_ids:[...]}` |
+| Isolate / release / force-update | `POST /api/v1/tenants/{tenant}/hosts/{host}/isolate` / `unisolate` / `force-update` (tenant from the host row, else `GET auth /api/me`) |
+| Restart / uninstall agent | `POST /api/v1/agents/{id}/restart` / `uninstall` |
+| Restore quarantined file | `POST /api/v1/actions/{id}/restore` body `{force_overwrite:false}` |
+Every device action asks for confirmation first. Paths come from the console bundle; request bodies and tenant lookup are unverified live.
+
+Other additions: tapping an alert notification opens that alert (`GET /api/v1/alerts/{id}`); Export alerts/devices as CSV from the menu (`format=csv`, shared via the Android share sheet, cached file deleted on the next export); FLAG_SECURE blocks screenshots and recents thumbnails; auto sign-out after 15 minutes idle; GitHub Actions workflow builds a debug APK and runs unit tests.
 Regexes are only checked on the device (Kotlin `Regex`); the server's `POST /custom-rules/validate-regex` is not called.
 
-Not included: vulnerability inventory/apps/scans, Removable Device page, notification recipients, isolation policy, agent-to-group assignment, the USB-block shortcut, and every response action (isolate, uninstall, restore...).
+Not included: vulnerability inventory/apps/scans, Removable Device page, notification recipients, isolation policy (not in the console bundle), force-uninstall and bulk actions, alert triage (no API found), FCM push (needs backend), multi-tenant switching, certificate pinning.
 
 ## Status
 Source complete for login + alerts; **not yet built or tested** (no Android SDK on the dev machine). Pending: stats/hosts/groups screens (need endpoint + sample JSON), test evidence.

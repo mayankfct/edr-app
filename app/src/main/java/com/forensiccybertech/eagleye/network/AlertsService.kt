@@ -19,6 +19,9 @@ interface AlertsService {
         @Query("from_ts") fromTs: String? = null,
         @Query("to_ts") toTs: String? = null,
     ): ResponseBody
+    @GET("api/v1/alerts/{id}") suspend fun alert(@retrofit2.http.Path("id") id: String): ResponseBody
+    /** CSV export of the newest alerts, as the console's Export button does. */
+    @GET("api/v1/alerts?page=0&size=10000&sort_by=%40timestamp&sort_order=desc&format=csv") suspend fun alertsCsv(): ResponseBody
 }
 
 interface StatsService {
@@ -64,4 +67,5 @@ interface ActionsService {
 
 interface HostsService {
     @GET("api/v1/hosts") suspend fun hosts(): ResponseBody
+    @GET("api/v1/hosts?format=csv") suspend fun hostsCsv(): ResponseBody
 }

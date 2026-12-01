@@ -78,6 +78,30 @@ fun GroupDialog(initial: RuleGroup?, busy: Boolean, error: String?, onSave: (nam
     )
 }
 
+/** Creates the console's "block USB storage and phones" rule; serials listed here are allowed (whitelisted). */
+@Composable
+fun UsbBlockDialog(busy: Boolean, error: String?, onSave: (List<String>) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("USB block rule") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Blocks USB storage, phones (MTP/PTP) and mass-storage devices. Optionally list device serial numbers that stay allowed, one per line.",
+                    style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(text, { text = it }, label = { Text("Allowed serials (optional)") }, minLines = 3, textStyle = MonoSmall, modifier = Modifier.fillMaxWidth())
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            TextButton({ onSave(text.lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()) }, enabled = !busy) {
+                if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Text("Create rule")
+            }
+        },
+        dismissButton = { TextButton(onDismiss, enabled = !busy) { Text("Cancel") } },
+    )
+}
+
 private val SEVERITIES = listOf<Pair<String?, String>>("critical" to "Critical", "high" to "High", "medium" to "Medium", "low" to "Low")
 private val ACTIONS = listOf<Pair<String?, String>>(
     "" to "No automatic action", "alert_only" to "Alert only", "block_process" to "Block process", "kill_process" to "Kill process",

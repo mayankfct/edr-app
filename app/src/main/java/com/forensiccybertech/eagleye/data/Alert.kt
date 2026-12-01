@@ -53,6 +53,13 @@ object AlertParser {
         return findDocs(root, 0).mapNotNull { runCatching { toAlert(it) }.getOrNull() }
     }
 
+    /** A single-alert response: the alert itself, or wrapped as {alert|data|_source: {...}}. */
+    fun parseOne(body: String): Alert? {
+        val root = json.parseToJsonElement(body) as? JsonObject ?: return null
+        val o = listOf("alert", "data", "_source").firstNotNullOfOrNull { root[it] as? JsonObject } ?: root
+        return runCatching { toAlert(o) }.getOrNull()
+    }
+
     private fun findDocs(e: JsonElement, depth: Int): List<JsonObject> {
         if (depth > 4) return emptyList()
         when (e) {

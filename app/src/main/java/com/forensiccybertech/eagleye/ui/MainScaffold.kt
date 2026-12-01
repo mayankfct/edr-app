@@ -46,6 +46,10 @@ import com.forensiccybertech.eagleye.ui.theme.Eagle
 import com.forensiccybertech.eagleye.ui.theme.ThemeMode
 import com.forensiccybertech.eagleye.ui.vulns.VulnsTab
 import androidx.compose.runtime.LaunchedEffect
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import com.forensiccybertech.eagleye.data.AlertParser
+import com.forensiccybertech.eagleye.util.shareCsv
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -53,6 +57,8 @@ import com.forensiccybertech.eagleye.notify.AlertPoller
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private const val IDLE_LIMIT_MS = 15 * 60 * 1000L
 
 private enum class Tab(val label: String, val subtitle: String, val icon: ImageVector) {
     Dashboard("Dashboard", "Soc Dashboard", Icons.Filled.Dashboard),
@@ -81,8 +87,41 @@ fun MainScaffold(app: EagleEyeApp) {
         }
     }
     if (notifDialog) NotificationDialog(app) { notifDialog = false }
-    val theme by app.theme.mode.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    var exporting by remember { mutableStateOf(false) }
+
+    // A tapped notification opens that alert's detail.
+    val pending by app.pendingAlertId.collectAsStateWithLifecycle()
+    LaunchedEffect(pending) {
+        val id = pending ?: return@LaunchedEffect
+        app.pendingAlertId.value = null
+        try { AlertParser.parseOne(app.api.alerts.alert(id).use { it.string() })?.let { selected = it } ?: Toast.makeText(ctx, "Alert not found", Toast.LENGTH_SHORT).show() }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { Toast.makeText(ctx, "Couldn't open that alert", Toast.LENGTH_SHORT).show() }
+    }
+
+    // Auto sign-out after 15 minutes without touching the app (checked while it is on screen, and again when it returns).
+    LaunchedEffect(Unit) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                if (System.currentTimeMillis() - app.lastActiveMs > IDLE_LIMIT_MS) { app.signOut(); break }
+                delay(20_000)
+            }
+        }
+    }
+
+    fun export(what: String) {
+        if (exporting) return
+        exporting = true
+        scope.launch {
+            try {
+                val csv = if (what == "alerts") app.api.alerts.alertsCsv().use { it.string() } else app.api.hosts.hostsCsv().use { it.string() }
+                shareCsv(ctx, what, csv)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { Toast.makeText(ctx, "Export failed. Check your connection.", Toast.LENGTH_SHORT).show() }
+            finally { exporting = false }
+        }
+    }
+    val theme by app.theme.mode.collectAsStateWithLifecycle()
     BackHandler(enabled = selected != null) { selected = null }
     val e = Eagle.colors
 
@@ -103,11 +142,12 @@ fun MainScaffold(app: EagleEyeApp) {
                         }
                         HorizontalDivider()
                         DropdownMenuItem(text = { Text("Alert notifications: " + if (notifOn) "On" else "Off") }, onClick = { menu = false; notifDialog = true })
+                        DropdownMenuItem(text = { Text("Export alerts (CSV)") }, onClick = { menu = false; export("alerts") })
+                        DropdownMenuItem(text = { Text("Export devices (CSV)") }, onClick = { menu = false; export("devices") })
                         HorizontalDivider()
                         DropdownMenuItem(text = { Text("Sign out") }, onClick = {
                             menu = false
-                            app.setNotifications(false)   // never keep polling or notifying after sign-out
-                            scope.launch { app.auth.logout() }
+                            scope.launch { app.signOut() }   // also stops notifications
                         })
                     }
                 }

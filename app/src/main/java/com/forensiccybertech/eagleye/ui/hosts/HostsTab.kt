@@ -15,6 +15,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.widget.Toast
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import com.forensiccybertech.eagleye.data.IoaParser
+import com.forensiccybertech.eagleye.data.RuleGroup
+import com.forensiccybertech.eagleye.network.WriteException
+import com.forensiccybertech.eagleye.ui.more.ConfirmDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -59,20 +75,52 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
-data class HostsUi(val data: HostsResult? = null, val loading: Boolean = true, val error: String? = null)
+data class HostsUi(
+    val data: HostsResult? = null, val loading: Boolean = true, val error: String? = null,
+    val busyId: String? = null, val notice: String? = null, val groups: List<RuleGroup> = emptyList(),
+)
 
 class HostsViewModel(private val app: EagleEyeApp) : ViewModel() {
     private val _ui = MutableStateFlow(HostsUi())
     val ui: StateFlow<HostsUi> = _ui
 
-    init { refresh() }
+    init {
+        refresh()
+        viewModelScope.launch { runCatching { IoaParser.groups(app.api.ioa.groups().use { it.string() }) }.getOrNull()?.let { _ui.value = _ui.value.copy(groups = it) } }
+    }
+
+    fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
+
+    /** Runs one confirmed device action. [kind]: isolate, unisolate, restart, update, uninstall; [groupId] for kind "group". */
+    fun act(h: Host, kind: String, groupId: String? = null) {
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(busyId = h.id)
+            val w = app.api.writer
+            val msg = try {
+                suspend fun needTenant(): String =
+                    h.tenantId.ifEmpty { w.tenantId().orEmpty() }.ifEmpty { throw WriteException(0, "Couldn't determine your tenant.") }
+                when (kind) {
+                    "isolate" -> { w.isolate(needTenant(), h.id); "${h.hostname} is being isolated" }
+                    "unisolate" -> { w.unisolate(needTenant(), h.id); "Isolation released on ${h.hostname}" }
+                    "update" -> { w.forceUpdate(needTenant(), h.id); "Update requested for ${h.hostname}" }
+                    "restart" -> { w.restartAgent(h.id); "Restart requested for ${h.hostname}" }
+                    "uninstall" -> { w.uninstallAgent(h.id); "Uninstall requested for ${h.hostname}" }
+                    "group" -> { w.assignAgents(groupId.orEmpty(), listOf(h.id)); "${h.hostname} added to group" }
+                    else -> "Unsupported"
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { (e as? WriteException)?.message ?: "Couldn't reach the server. Check your connection." }
+            _ui.value = _ui.value.copy(busyId = null, notice = msg)
+            refresh()
+        }
+    }
 
     fun refresh() {
         viewModelScope.launch {
             _ui.value = _ui.value.copy(loading = true, error = null)
             try {
                 val r = StatsParser.hosts(app.api.hosts.hosts().use { it.string() })
-                _ui.value = HostsUi(r, loading = false)
+                _ui.value = _ui.value.copy(data = r, loading = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -96,6 +144,30 @@ fun HostsTab(app: EagleEyeApp) {
             .distinctBy { it.id.ifEmpty { it.hostname } }                       // LazyColumn keys must be unique
     }
     val e = Eagle.colors
+    val ctx = LocalContext.current
+    var confirm by remember { mutableStateOf<Pair<Host, String>?>(null) }
+    var pickGroup by remember { mutableStateOf<Host?>(null) }
+    LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); vm.clearNotice() } }
+    confirm?.let { (h, kind) ->
+        val (title, text, label) = when (kind) {
+            "isolate" -> Triple("Isolate device", "Cut ${h.hostname} off from the network except EaglEye? Use this for a compromised machine.", "Isolate")
+            "unisolate" -> Triple("Release isolation", "Restore normal network access on ${h.hostname}?", "Release")
+            "update" -> Triple("Update agent", "Ask ${h.hostname} to update its agent now?", "Update")
+            "restart" -> Triple("Restart agent", "Restart the EaglEye agent on ${h.hostname}?", "Restart")
+            else -> Triple("Uninstall agent", "Uninstall the agent from ${h.hostname}? This cannot be undone and the device must be online or the uninstall fails.", "Uninstall")
+        }
+        ConfirmDialog(title, text, label, { vm.act(h, kind); confirm = null }, { confirm = null })
+    }
+    pickGroup?.let { h ->
+        AlertDialog(
+            onDismissRequest = { pickGroup = null }, title = { Text("Add ${h.hostname} to group") },
+            text = {
+                if (ui.groups.isEmpty()) Text("No rule groups yet. Create one in More → Rule Groups.")
+                else Column { ui.groups.forEach { g -> TextButton({ vm.act(h, "group", g.id); pickGroup = null }, Modifier.fillMaxWidth()) { Text(g.name) } } }
+            },
+            confirmButton = {}, dismissButton = { TextButton({ pickGroup = null }) { Text("Cancel") } },
+        )
+    }
 
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
@@ -130,13 +202,15 @@ fun HostsTab(app: EagleEyeApp) {
                 }
             }
             if (hosts.isEmpty() && !ui.loading && ui.error == null) item { Text("No devices.") }
-            items(hosts, key = { it.id.ifEmpty { it.hostname } }) { HostCard(it) }
+            items(hosts, key = { it.id.ifEmpty { it.hostname } }) { h ->
+                HostCard(h, busy = ui.busyId == h.id, onAction = { k -> if (k == "group") pickGroup = h else confirm = h to k })
+            }
         }
     }
 }
 
 @Composable
-private fun HostCard(h: Host) {
+private fun HostCard(h: Host, busy: Boolean, onAction: (String) -> Unit) {
     val e = Eagle.colors
     val statusColor = when (h.online) { true -> e.glow; false -> e.info.fg; null -> e.info.fg }
     Card(
@@ -155,6 +229,20 @@ private fun HostCard(h: Host) {
                     h.online == true -> TagChip("Online", e.glow)
                     h.online == false -> TagChip("Offline", e.info.fg)
                     else -> TagChip("Unknown", e.info.fg)
+                }
+                if (h.id.isNotEmpty()) {
+                    var menu by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton({ menu = true }, enabled = !busy, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.MoreVert, "Device actions") }
+                        DropdownMenu(menu, { menu = false }) {
+                            DropdownMenuItem({ Text(if (h.isolated) "Release isolation" else "Isolate device") }, { menu = false; onAction(if (h.isolated) "unisolate" else "isolate") })
+                            DropdownMenuItem({ Text("Add to rule group") }, { menu = false; onAction("group") })
+                            DropdownMenuItem({ Text("Update agent") }, { menu = false; onAction("update") })
+                            DropdownMenuItem({ Text("Restart agent") }, { menu = false; onAction("restart") })
+                            HorizontalDivider()
+                            DropdownMenuItem({ Text("Uninstall agent", color = MaterialTheme.colorScheme.error) }, { menu = false; onAction("uninstall") })
+                        }
+                    }
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

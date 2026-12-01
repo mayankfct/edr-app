@@ -30,7 +30,7 @@ data class Bucket(val epochMs: Long, val critical: Int, val high: Int, val mediu
 
 data class Host(
     val id: String, val hostname: String, val online: Boolean?, val lastSeenMs: Long?, val user: String,
-    val type: String, val os: String, val ip: String, val agentVersion: String, val isolated: Boolean,
+    val type: String, val os: String, val ip: String, val agentVersion: String, val isolated: Boolean, val tenantId: String = "",
 )
 
 data class HostsResult(val hosts: List<Host>, val total: Int, val totalSeats: Int?, val remainingSeats: Int?)
@@ -104,7 +104,7 @@ object StatsParser {
                 type = o["type"].str().ifEmpty { o["device_type"].str() }.replaceFirstChar { it.uppercase() },
                 os = o["os_version"].str().ifEmpty { o["os"].str() },
                 ip = o["ip_address"].str(), agentVersion = o["agent_version"].str(),
-                isolated = (o["is_isolated"] ?: o["isolated"]).str() == "true",
+                isolated = (o["is_isolated"] ?: o["isolated"]).str() == "true", tenantId = o["tenant_id"].str(),
             )
         }
         return HostsResult(list, r["count"].intOrNull() ?: list.size, r["total_seats"].intOrNull(), r["remaining_seats"].intOrNull())

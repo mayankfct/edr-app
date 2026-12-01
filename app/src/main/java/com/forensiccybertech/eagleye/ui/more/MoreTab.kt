@@ -219,6 +219,10 @@ class RulesViewModel(private val app: EagleEyeApp) : ViewModel() {
         }
     }
 
+    fun usbBlock(serials: List<String>, onDone: () -> Unit) {
+        viewModelScope.launch { if (writing(::mark, "USB block rule created") { app.api.writer.usbBlock(serials) }) { refresh(); onDone() } }
+    }
+
     fun toggle(r: IoaRule) {
         val next = if (r.status == "active") "disable" else "active"
         viewModelScope.launch { if (writing(::mark, if (next == "active") "Rule enabled" else "Rule disabled") { app.api.writer.setRuleStatus(r.id, next) }) afterWrite(r.id) }
@@ -254,7 +258,9 @@ private fun RulesScreen(app: EagleEyeApp) {
     var creating by remember { mutableStateOf(false) }
     var editId by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<IoaRule?>(null) }
+    var usb by remember { mutableStateOf(false) }
     LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.clearNotice() } }
+    if (usb) UsbBlockDialog(ui.busy, ui.actionError, { serials -> vm.usbBlock(serials) { usb = false } }, { usb = false; vm.clearError() })
     LaunchedEffect(editId) { editId?.let { id -> vm.loadDetail(id) { editId = null } } }
     val editing = editId?.let { ui.details[it] }
     if (creating || editing != null) {
@@ -270,7 +276,10 @@ private fun RulesScreen(app: EagleEyeApp) {
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
             item {
-                Button({ creating = true }, Modifier.fillMaxWidth()) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New rule") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ creating = true }, Modifier.weight(1f)) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New rule") }
+                    OutlinedButton({ usb = true }, Modifier.weight(1f)) { Text("USB block") }
+                }
             }
             item {
                 val active = ui.rules.count { it.status == "active" }
@@ -437,13 +446,24 @@ private fun GroupsScreen(app: EagleEyeApp) {
 
 data class ActionsUi(
     val actions: List<ActionLog> = emptyList(), val total: Int = 0, val loading: Boolean = true, val loadingMore: Boolean = false,
-    val error: String? = null, val severity: String? = null, val query: String = "",
+    val error: String? = null, val severity: String? = null, val query: String = "", val notice: String? = null,
 )
 
 class ActionsViewModel(private val app: EagleEyeApp, private val type: String) : ViewModel() {
     private val _ui = MutableStateFlow(ActionsUi())
     val ui: StateFlow<ActionsUi> = _ui
     init { refresh() }
+    fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
+    fun restore(a: ActionLog) {
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(notice = null)
+            val msg = try { app.api.writer.restoreQuarantined(a.id); "Restore requested for ${a.target.substringAfterLast('\\')}" }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { (e as? WriteException)?.message ?: "Couldn't reach the server. Check your connection." }
+            _ui.value = _ui.value.copy(notice = msg)
+            refresh()
+        }
+    }
     fun setSeverity(v: String?) { _ui.value = _ui.value.copy(severity = v); refresh() }
     fun search(q: String) { _ui.value = _ui.value.copy(query = q.trim()); refresh() }
     fun refresh() = load(true)
@@ -471,6 +491,12 @@ private fun ActionsScreen(app: EagleEyeApp, type: String, title: String) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     var query by rememberSaveable(type) { mutableStateOf("") }
     val e = Eagle.colors
+    val ctx = LocalContext.current
+    var restoring by remember { mutableStateOf<ActionLog?>(null) }
+    LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_LONG).show(); vm.clearNotice() } }
+    restoring?.let { a ->
+        ConfirmDialog("Restore file", "Put the quarantined file back on ${a.hostname}? Only do this if you are sure it is safe.", "Restore", { vm.restore(a); restoring = null }, { restoring = null })
+    }
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
             item {
@@ -491,14 +517,14 @@ private fun ActionsScreen(app: EagleEyeApp, type: String, title: String) {
             }
             ui.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             if (ui.actions.isEmpty() && !ui.loading && ui.error == null) item { Text("No records.") }
-            items(ui.actions, key = { it.id.ifEmpty { it.occurredAt + it.target } }) { ActionCard(it) }
+            items(ui.actions, key = { it.id.ifEmpty { it.occurredAt + it.target } }) { a -> ActionCard(a, onRestore = if (type == "quarantine_file") ({ restoring = a }) else null) }
             item { LoadMore(ui.actions.size < ui.total, ui.loadingMore, vm::loadMore) }
         }
     }
 }
 
 @Composable
-private fun ActionCard(a: ActionLog) {
+private fun ActionCard(a: ActionLog, onRestore: (() -> Unit)? = null) {
     val e = Eagle.colors
     val ok = a.status == "success"
     Card(Modifier.fillMaxWidth().interactive(), shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border)) {
@@ -514,6 +540,7 @@ private fun ActionCard(a: ActionLog) {
             LabeledBlock("SHA-256", a.sha256)
             val meta = listOf(a.user.takeIf { it.isNotEmpty() }?.let { "User: $it" }, a.source.takeIf { it.isNotEmpty() }?.let { "Source: $it" }).filterNotNull().joinToString("   ")
             if (meta.isNotEmpty()) Text(meta, style = MonoSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (onRestore != null && a.actionType == "quarantine_file") OutlinedButton(onRestore) { Text("Restore file") }
         }
     }
 }
