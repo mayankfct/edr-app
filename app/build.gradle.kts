@@ -24,7 +24,8 @@ android {
         versionName = "1.0.0"
         // Central SSO: login happens on AUTH_HOST, which redirects back to APP_HOST and sets the session cookie.
         buildConfigField("String", "AUTH_HOST", "\"auth.eagleyesoc.ai\"")
-        buildConfigField("String", "APP_HOST", "\"vanguard.eagleyesoc.ai\"")        resValue("string", "app_name", "EaglEye EDR/XDR")
+        buildConfigField("String", "APP_HOST", "\"vanguard.eagleyesoc.ai\"")
+        resValue("string", "app_name", "EaglEye EDR/XDR")
     }
 
     signingConfigs {
