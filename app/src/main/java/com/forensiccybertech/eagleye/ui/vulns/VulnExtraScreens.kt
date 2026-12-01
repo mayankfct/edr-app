@@ -93,19 +93,19 @@ abstract class PagedViewModel<T> : ViewModel() {
     }
 }
 
-class SoftwareViewModel(private val app: EagleEyeApp) : PagedViewModel<SoftwareItem>() {
+class SoftwareViewModel(private val app: EagleEyeApp, private val host: String?) : PagedViewModel<SoftwareItem>() {
     init { load(true) }
     override suspend fun fetch(offset: Int, query: String): Pair<List<SoftwareItem>, Int> {
-        val p = VulnExtraParser.software(app.api.vulns.inventory(PAGE, offset, search = query.ifEmpty { null }).use { it.string() })
+        val p = VulnExtraParser.software(app.api.vulns.inventory(PAGE, offset, hostname = host, search = query.ifEmpty { null }).use { it.string() })
         return p.items to p.total
     }
     override fun key(t: SoftwareItem): Any = listOf(t.hostname, t.name, t.version, t.installDate, t.source)
 }
 
-class AppsViewModel(private val app: EagleEyeApp) : PagedViewModel<VulnApp>() {
+class AppsViewModel(private val app: EagleEyeApp, private val host: String?) : PagedViewModel<VulnApp>() {
     init { load(true) }
     override suspend fun fetch(offset: Int, query: String): Pair<List<VulnApp>, Int> {
-        val p = VulnExtraParser.apps(app.api.vulns.apps(PAGE, offset).use { it.string() })
+        val p = VulnExtraParser.apps(app.api.vulns.apps(PAGE, offset, host).use { it.string() })
         return p.apps to p.total
     }
     override fun key(t: VulnApp): Any = t.name to t.version
@@ -121,8 +121,8 @@ private fun MoreButton(visible: Boolean, loading: Boolean, onClick: () -> Unit) 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SoftwareScreen(app: EagleEyeApp) {
-    val vm: SoftwareViewModel = viewModel(factory = viewModelFactory { initializer { SoftwareViewModel(app) } })
+fun SoftwareScreen(app: EagleEyeApp, host: String?) {
+    val vm: SoftwareViewModel = viewModel(key = "software-${host.orEmpty()}", factory = viewModelFactory { initializer { SoftwareViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     val e = Eagle.colors
@@ -166,8 +166,8 @@ private fun SoftwareCard(s: SoftwareItem) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppsScreen(app: EagleEyeApp) {
-    val vm: AppsViewModel = viewModel(factory = viewModelFactory { initializer { AppsViewModel(app) } })
+fun AppsScreen(app: EagleEyeApp, host: String?) {
+    val vm: AppsViewModel = viewModel(key = "apps-${host.orEmpty()}", factory = viewModelFactory { initializer { AppsViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     val e = Eagle.colors
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
@@ -212,7 +212,7 @@ private fun AppCard(a: VulnApp) {
 
 data class ScansUi(val scans: List<VulnScan> = emptyList(), val loading: Boolean = true, val error: String? = null)
 
-class ScansViewModel(private val app: EagleEyeApp) : ViewModel() {
+class ScansViewModel(private val app: EagleEyeApp, private val host: String?) : ViewModel() {
     private val _ui = MutableStateFlow(ScansUi())
     val ui: StateFlow<ScansUi> = _ui
     private var job: kotlinx.coroutines.Job? = null
@@ -221,7 +221,7 @@ class ScansViewModel(private val app: EagleEyeApp) : ViewModel() {
         job?.cancel()
         job = viewModelScope.launch {
             _ui.value = _ui.value.copy(loading = true, error = null)
-            try { _ui.value = ScansUi(VulnExtraParser.scans(app.api.vulns.scans().use { it.string() }).distinctBy { listOf(it.agentId, it.scannedAt, it.hostname) }, loading = false) }
+            try { _ui.value = ScansUi(VulnExtraParser.scans(app.api.vulns.scans(host).use { it.string() }).distinctBy { listOf(it.agentId, it.scannedAt, it.hostname) }, loading = false) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { _ui.value = _ui.value.copy(loading = false, error = errorMessage(e)) }
         }
@@ -230,8 +230,8 @@ class ScansViewModel(private val app: EagleEyeApp) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScansScreen(app: EagleEyeApp) {
-    val vm: ScansViewModel = viewModel(factory = viewModelFactory { initializer { ScansViewModel(app) } })
+fun ScansScreen(app: EagleEyeApp, host: String?) {
+    val vm: ScansViewModel = viewModel(key = "scans-${host.orEmpty()}", factory = viewModelFactory { initializer { ScansViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     val e = Eagle.colors
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {

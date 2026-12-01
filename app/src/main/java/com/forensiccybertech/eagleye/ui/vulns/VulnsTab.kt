@@ -1,5 +1,6 @@
 package com.forensiccybertech.eagleye.ui.vulns
 
+import com.forensiccybertech.eagleye.data.StatsParser
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.background
@@ -78,7 +79,7 @@ data class VulnsUi(
     val refreshing: Boolean = true, val loadingMore: Boolean = false, val error: String? = null,
 )
 
-class VulnsViewModel(private val app: EagleEyeApp) : ViewModel() {
+class VulnsViewModel(private val app: EagleEyeApp, private val host: String?) : ViewModel() {
     private val _ui = MutableStateFlow(VulnsUi())
     val ui: StateFlow<VulnsUi> = _ui
     private var offset = 0
@@ -96,7 +97,7 @@ class VulnsViewModel(private val app: EagleEyeApp) : ViewModel() {
                 // Summary + top CVEs are best-effort; the findings list decides whether the screen shows an error.
                 runCatching { VulnParser.summary(app.api.vulns.summary().use { it.string() }) }.getOrNull()
                     ?.let { _ui.value = _ui.value.copy(summary = it) }
-                runCatching { VulnParser.topCves(app.api.vulns.topCves().use { it.string() }) }.getOrNull()
+                runCatching { VulnParser.topCves(app.api.vulns.topCves(host).use { it.string() }) }.getOrNull()
                     ?.let { _ui.value = _ui.value.copy(topCves = it) }
                 fetchFindings(reset = true)
             } catch (e: CancellationException) {
@@ -134,7 +135,7 @@ class VulnsViewModel(private val app: EagleEyeApp) : ViewModel() {
 
     private suspend fun fetchFindings(reset: Boolean) {
         if (reset) offset = 0
-        val page = VulnParser.findings(app.api.vulns.findings(PAGE, offset, severity = _ui.value.severity).use { it.string() })
+        val page = VulnParser.findings(app.api.vulns.findings(PAGE, offset, severity = _ui.value.severity, hostname = host).use { it.string() })
         offset += PAGE
         val cur = _ui.value
         _ui.value = cur.copy(findings = if (reset) page.findings else (cur.findings + page.findings).distinctBy { it.key }, total = page.total)
@@ -143,8 +144,8 @@ class VulnsViewModel(private val app: EagleEyeApp) : ViewModel() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FindingsScreen(app: EagleEyeApp) {
-    val vm: VulnsViewModel = viewModel(factory = viewModelFactory { initializer { VulnsViewModel(app) } })
+private fun FindingsScreen(app: EagleEyeApp, host: String?) {
+    val vm: VulnsViewModel = viewModel(key = "findings-${host.orEmpty()}", factory = viewModelFactory { initializer { VulnsViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
     var kevOnly by remember { mutableStateOf(false) }
     val e = Eagle.colors
@@ -281,16 +282,25 @@ private fun FindingCard(f: Finding) {
 @Composable
 fun VulnsTab(app: EagleEyeApp) {
     var section by rememberSaveable { mutableIntStateOf(0) }
+    var host by rememberSaveable { mutableStateOf<String?>(null) }
+    var hosts by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Same host filter the console has on every vulnerability tab. Host names come from the fleet list.
+    LaunchedEffect(Unit) {
+        hosts = runCatching { StatsParser.hosts(app.api.hosts.hosts().use { it.string() }).hosts.map { it.hostname }.filter { it.isNotBlank() && it != "—" }.distinct().sorted() }
+            .getOrDefault(emptyList())
+    }
     Column(Modifier.fillMaxSize()) {
-        Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             com.forensiccybertech.eagleye.ui.components.SegmentedTabs(listOf("Findings", "Software", "Apps", "Scans"), section) { section = it }
+            if (hosts.isNotEmpty() || host != null) DropdownChip("Host", host ?: "All hosts",
+                listOf<Pair<String?, String>>(null to "All hosts") + hosts.map { it to it }, { host = it }, active = host != null)
         }
         Box(Modifier.weight(1f)) {
             when (section) {
-                0 -> FindingsScreen(app)
-                1 -> SoftwareScreen(app)
-                2 -> AppsScreen(app)
-                else -> ScansScreen(app)
+                0 -> FindingsScreen(app, host)
+                1 -> SoftwareScreen(app, host)
+                2 -> AppsScreen(app, host)
+                else -> ScansScreen(app, host)
             }
         }
     }
