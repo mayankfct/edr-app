@@ -1,5 +1,6 @@
 package com.forensiccybertech.eagleye.ui.alerts
 
+import com.forensiccybertech.eagleye.ui.components.AutoRefresh
 import com.forensiccybertech.eagleye.ui.components.EmptyState
 import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.foundation.background
@@ -154,6 +155,7 @@ class AlertsViewModel(private val app: EagleEyeApp) : ViewModel() {
 fun AlertsTab(app: EagleEyeApp, onOpen: (Alert) -> Unit) {
     val vm: AlertsViewModel = viewModel(factory = viewModelFactory { initializer { AlertsViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh(enabled = ui.alerts.size <= PAGE_SIZE && !ui.refreshing) { vm.refresh() }
     var query by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val nearEnd by remember { derivedStateOf { listState.nearEnd() } }

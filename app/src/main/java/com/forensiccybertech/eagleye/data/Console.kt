@@ -60,8 +60,17 @@ object ConsoleParser {
     /** Permission strings from {permissions:[...]} (or a bare array). Null when the response is unusable, which means "don't restrict". */
     fun permissions(body: String): Set<String>? {
         val r = parse(body)
-        val list = if (r is JsonArray) r else r.obj()["permissions"].let { if (it is JsonArray) it else return null }
+        val o = r.obj()
+        // The console reads res.data.permissions, so the real response is {data:{permissions:[...]}}; flatter shapes are accepted too.
+        val list = (if (r is JsonArray) r else null) ?: (o["permissions"] as? JsonArray) ?: (o["data"].obj()["permissions"] as? JsonArray) ?: (o["data"] as? JsonArray) ?: return null
         return list.map { it.str() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    /** Tenant id from GET auth /api/me. The console reads res.data.tenant_id, i.e. {data:{tenant_id}}; also accepts {tenant_id} and {user:{tenant_id}}. */
+    fun tenantId(body: String): String? {
+        val o = parse(body).obj()
+        return listOf(o["data"].obj()["tenant_id"], o["tenant_id"], o["user"].obj()["tenant_id"], o["data"].obj()["user"].obj()["tenant_id"])
+            .map { it.str() }.firstOrNull { it.isNotEmpty() }
     }
 
     fun deviceEvents(body: String): List<DeviceEvent> {

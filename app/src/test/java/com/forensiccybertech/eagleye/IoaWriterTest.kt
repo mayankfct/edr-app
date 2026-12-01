@@ -57,33 +57,71 @@ class IoaWriterTest {
 
     @Test fun createRuleBodyHasEveryField() = runBlocking {
         ok()
-        writer.createRule(RuleInput("T", "D", "process_create", "high", "active", "kill_process", "g1",
-            listOf(FieldRegex("process_name", "calc\\.exe")), listOf(FieldRegex("user", "admin"))))
+        writer.createRule(RuleInput("T", "D", "process_create", "high", "active", listOf("g1", "g2"), listOf(FieldRegex("process_name", "calc\\.exe"))))
         val b = body(server.takeRequest())
         assertEquals("process_create", (b["event_type"] as JsonPrimitive).content)
-        assertEquals("kill_process", (b["auto_action"] as JsonPrimitive).content)
-        assertEquals("g1", (b["group_id"] as JsonPrimitive).content)
+        assertEquals(listOf("g1", "g2"), (b["group_ids"] as JsonArray).map { (it as JsonPrimitive).content })
         val c = (b["conditions"] as JsonArray)[0] as JsonObject
         assertEquals("process_name", (c["field"] as JsonPrimitive).content)
         assertEquals("calc\\.exe", (c["regex"] as JsonPrimitive).content)
-        assertEquals(1, (b["exclusions"] as JsonArray).size)
     }
 
-    @Test fun emptyAutoActionAndGroupAreOmitted() = runBlocking {
+    @Test fun noGroupsMeansAnEmptyGroupIdsListAndNoExtraFields() = runBlocking {
         ok()
-        writer.createRule(RuleInput("T", "", "e", "low", "active", "", null, listOf(FieldRegex("f", "r")), emptyList()))
+        writer.createRule(RuleInput("T", "", "e", "low", "disable", emptyList(), listOf(FieldRegex("f", "r"))))
         val b = body(server.takeRequest())
+        assertEquals(0, (b["group_ids"] as JsonArray).size)
         assertNull(b["auto_action"])
+        assertNull(b["exclusions"])
         assertNull(b["group_id"])
+        assertEquals("disable", (b["status"] as JsonPrimitive).content)
     }
 
-    @Test fun statusChangeIsAPartialUpdate() = runBlocking {
+    @Test fun dscSwitchIsAPartialAutoActionUpdate() = runBlocking {
         ok()
-        writer.setRuleStatus("r1", "disable")
+        writer.setAutoAction("r1", "block_storage_only")
         val r = server.takeRequest()
         assertEquals("PUT", r.method)
         assertEquals("/api/v1/custom-rules/r1", r.path)
-        assertEquals(setOf("status"), body(r).keys)
+        assertEquals(setOf("auto_action"), body(r).keys)
+    }
+
+    @Test fun usbBlockAllSendsOnlyTheDscFlag() = runBlocking {
+        ok()
+        writer.usbBlock(null, null, true)
+        val b = body(server.takeRequest())
+        assertEquals(setOf("dsc_storage_block"), b.keys)
+        assertEquals("true", (b["dsc_storage_block"] as JsonPrimitive).content)
+    }
+
+    @Test fun usbBlockSpecificSendsBothLists() = runBlocking {
+        ok()
+        writer.usbBlock(listOf("W1"), listOf("B1", "B2"), false)
+        val r = server.takeRequest()
+        assertEquals("/api/v1/custom-rules/usb-block", r.path)
+        val b = body(r)
+        assertEquals(listOf("W1"), (b["whitelist_serials"] as JsonArray).map { (it as JsonPrimitive).content })
+        assertEquals(2, (b["blocklist_serials"] as JsonArray).size)
+        assertEquals("false", (b["dsc_storage_block"] as JsonPrimitive).content)
+    }
+
+    @Test fun regexValidationReadsTheValidFlag() = runBlocking {
+        ok("""{"valid":true}""")
+        assertEquals(true, writer.validateRegex("a+"))
+        ok("""{"valid":false}""")
+        assertEquals(false, writer.validateRegex("("))
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertNull(writer.validateRegex("x"))          // unreachable check -> caller falls back to a local check
+    }
+
+    @Test fun assignAndRemoveAgentsUseTheGroupAgentsPath() = runBlocking {
+        ok(); ok()
+        writer.assignAgents("g1", listOf("a1", "a2")); writer.removeAgents("g1", listOf("a1"))
+        val put = server.takeRequest(); val del = server.takeRequest()
+        assertEquals("PUT /api/v1/custom-rule-groups/g1/agents", "${put.method} ${put.path}")
+        assertEquals(2, (body(put)["agent_ids"] as JsonArray).size)
+        assertEquals("DELETE /api/v1/custom-rule-groups/g1/agents", "${del.method} ${del.path}")
+        assertEquals(listOf("a1"), (body(del)["agent_ids"] as JsonArray).map { (it as JsonPrimitive).content })
     }
 
     @Test fun deviceActionsHitTheConsolePaths() = runBlocking {
@@ -164,13 +202,19 @@ class IoaWriterTest {
         assertEquals("/api/me", server.takeRequest().path)
     }
 
+    @Test fun tenantIdIsReadFromTheWrappedDataObject() = runBlocking {
+        // The auth server returns {data:{...user}}: the console reads res.data.tenant_id.
+        ok("""{"data":{"tenant_id":"T7","email":"x"}}""")
+        assertEquals("T7", writer.tenantId())
+    }
+
     @Test fun tenantIdIsNullWhenMeFails() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         assertNull(writer.tenantId())
     }
 
     @Test fun permissionsAreReadFromTheAuthHost() = runBlocking {
-        ok("""{"permissions":["edr:host_isolate"]}""")
+        ok("""{"data":{"permissions":["edr:host_isolate"]}}""")
         assertEquals(setOf("edr:host_isolate"), writer.permissions())
         assertEquals("/api/auth/permissions", server.takeRequest().path)
     }

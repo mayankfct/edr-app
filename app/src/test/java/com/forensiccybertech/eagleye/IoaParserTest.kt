@@ -51,14 +51,35 @@ class IoaParserTest {
         assertEquals(3, g[0].ruleCount)
     }
 
-    @Test fun eventTypesAcceptStringsOrObjects() {
-        assertEquals(listOf("a", "b"), IoaParser.eventTypes("""{"event_types":["a","b"]}"""))
-        assertEquals(listOf("x"), IoaParser.eventTypes("""{"event_types":[{"value":"x"}]}"""))
+    @Test fun eventTypesUseKeyAndLabelLikeTheConsole() {
+        val t = IoaParser.eventTypes("""{"event_types":[{"key":"process_create","label":"Process Creation"},{"key":"file_write","label":"File Write"}]}""")
+        assertEquals(listOf("process_create", "file_write"), t.map { it.key })
+        assertEquals("Process Creation", t[0].label)
     }
 
-    @Test fun fieldSuggestions() {
-        assertEquals(listOf("process_name", "user"), IoaParser.fields("""{"fields":["process_name",{"name":"user"},"process_name"]}"""))
-        assertEquals(listOf("a"), IoaParser.fields("""["a"]"""))
+    @Test fun eventTypesAlsoAcceptPlainStrings() {
+        val t = IoaParser.eventTypes("""{"event_types":["a","b"]}""")
+        assertEquals(listOf("a", "b"), t.map { it.key })
+        assertEquals("a", t[0].label)
+    }
+
+    @Test fun detectionFieldsFromTheConsoleShape() {
+        val f = IoaParser.fields("""{"fields":[{"key":"process_name","label":"Process Name","hint":"Image file name","placeholder":"calc\\.exe"},{"key":"user","label":"User"}]}""")
+        assertEquals(listOf("process_name", "user"), f.map { it.key })
+        assertEquals("Process Name", f[0].label)
+        assertEquals("Image file name", f[0].hint)
+        assertEquals("", f[1].hint)
+    }
+
+    @Test fun fieldsDropDuplicatesAndAcceptBareStrings() {
+        assertEquals(listOf("a"), IoaParser.fields("""["a","a"]""").map { it.key })
+    }
+
+    @Test fun groupAgentIdsFromAnyOfTheKnownShapes() {
+        assertEquals(listOf("a1", "a2"), IoaParser.agentIds("""{"agents":[{"id":"a1"},{"agent_id":"a2"}]}"""))
+        assertEquals(listOf("a1"), IoaParser.agentIds("""{"agent_ids":["a1","a1"]}"""))
+        assertEquals(listOf("x"), IoaParser.agentIds("""["x"]"""))
+        assertTrue(IoaParser.agentIds("nope").isEmpty())
     }
 
     @Test fun actions() {

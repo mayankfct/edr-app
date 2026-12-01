@@ -18,6 +18,10 @@ data class IoaRule(
     val conditionPairs: List<FieldRegex> = emptyList(), val exclusionPairs: List<FieldRegex> = emptyList(), val groupIds: List<String> = emptyList(),
 )
 data class FieldRegex(val field: String, val regex: String)
+/** Event type from GET /custom-rules/event-types: {event_types:[{key,label}]}. */
+data class EventType(val key: String, val label: String)
+/** One detection field for an event type, from GET /custom-rules/fields: {fields:[{key,label,hint,placeholder}]}. Each takes one regex. */
+data class RuleField(val key: String, val label: String, val hint: String, val placeholder: String)
 data class RulesPage(val rules: List<IoaRule>, val total: Int)
 data class RuleGroup(val id: String, val name: String, val description: String, val ruleCount: Int, val agentCount: Int, val createdAt: String)
 data class ActionLog(
@@ -61,12 +65,23 @@ object IoaParser {
 
     private fun pair(e: JsonElement) = e.obj().let { FieldRegex(it["field"].str(), it["regex"].str()) }
 
-    /** Field names valid for an event type: a list of strings, or objects with name/field/path, optionally wrapped in {fields: [...]}. */
-    fun fields(body: String): List<String> {
+    /** Fields valid for an event type: {fields:[{key,label,hint,placeholder}]} (bare strings are accepted too). */
+    fun fields(body: String): List<RuleField> {
         val r = parse(body)
         val list = if (r is JsonArray) r else r.obj()["fields"].arr().ifEmpty { r.obj()["data"].arr() }
-        return list.map { if (it is JsonObject) it["name"].str().ifEmpty { it["field"].str() }.ifEmpty { it["path"].str() } else it.str() }
-            .filter { it.isNotEmpty() }.distinct()
+        return list.map {
+            if (it is JsonObject) {
+                val key = it["key"].str().ifEmpty { it["name"].str() }.ifEmpty { it["field"].str() }
+                RuleField(key, it["label"].str().ifEmpty { key }, it["hint"].str(), it["placeholder"].str())
+            } else RuleField(it.str(), it.str(), "", "")
+        }.filter { it.key.isNotEmpty() }.distinctBy { it.key }
+    }
+
+    /** Agent ids assigned to a group: {agents:[{id|agent_id,...}|"id"]}, {agent_ids:[...]} or a bare array. */
+    fun agentIds(body: String): List<String> {
+        val r = parse(body)
+        val list = if (r is JsonArray) r else r.obj()["agents"].arr().ifEmpty { r.obj()["agent_ids"].arr() }
+        return list.map { if (it is JsonObject) it["id"].str().ifEmpty { it["agent_id"].str() } else it.str() }.filter { it.isNotEmpty() }.distinct()
     }
 
     fun rules(body: String): RulesPage {
@@ -82,10 +97,16 @@ object IoaParser {
         return rule(o["rule"] as? JsonObject ?: o)
     }
 
-    fun eventTypes(body: String): List<String> {
+    /** {event_types:[{key,label}]}; plain strings are accepted and used as both key and label. */
+    fun eventTypes(body: String): List<EventType> {
         val r = parse(body)
         val list = if (r is JsonArray) r else r.obj()["event_types"].arr().ifEmpty { r.obj()["data"].arr() }
-        return list.map { if (it is JsonObject) it["value"].str().ifEmpty { it["name"].str() } else it.str() }.filter { it.isNotEmpty() }
+        return list.map {
+            if (it is JsonObject) {
+                val key = it["key"].str().ifEmpty { it["value"].str() }.ifEmpty { it["name"].str() }
+                EventType(key, it["label"].str().ifEmpty { key })
+            } else EventType(it.str(), it.str())
+        }.filter { it.key.isNotEmpty() }
     }
 
     fun groups(body: String): List<RuleGroup> {

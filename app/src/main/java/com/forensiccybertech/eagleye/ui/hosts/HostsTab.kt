@@ -1,5 +1,6 @@
 package com.forensiccybertech.eagleye.ui.hosts
 
+import com.forensiccybertech.eagleye.ui.components.AutoRefresh
 import com.forensiccybertech.eagleye.ui.more.Perm
 import com.forensiccybertech.eagleye.ui.components.EmptyState
 import com.forensiccybertech.eagleye.ui.components.ErrorState
@@ -125,7 +126,12 @@ class HostsViewModel(private val app: EagleEyeApp) : ViewModel() {
                     "update" -> { w.forceUpdate(needTenant(), h.id); "Update requested for ${h.hostname}" }
                     "restart" -> { w.restartAgent(h.id); "Restart requested for ${h.hostname}" }
                     "uninstall" -> { w.uninstallAgent(h.id); "Uninstall requested for ${h.hostname}" }
-                    "group" -> { w.assignAgents(groupId.orEmpty(), listOf(h.id)); "${h.hostname} added to group" }
+                    "group" -> {
+                        // Send the whole membership (current + this device), exactly like the console's Assign Agent screen does.
+                        val gid = groupId.orEmpty()
+                        val current = com.forensiccybertech.eagleye.data.IoaParser.agentIds(app.api.ioa.groupAgents(gid).use { it.string() })
+                        w.assignAgents(gid, (current + h.id).distinct()); "${h.hostname} added to group"
+                    }
                     else -> "Unsupported"
                 }
             } catch (e: CancellationException) { throw e }
@@ -155,6 +161,7 @@ class HostsViewModel(private val app: EagleEyeApp) : ViewModel() {
 fun HostsTab(app: EagleEyeApp) {
     val vm: HostsViewModel = viewModel(factory = viewModelFactory { initializer { HostsViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh(enabled = ui.busyId == null) { vm.refresh() }
     var query by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("all") }
     val hosts = remember(ui.data, query, status) {

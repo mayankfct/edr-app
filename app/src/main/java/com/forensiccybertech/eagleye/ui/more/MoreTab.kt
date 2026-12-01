@@ -1,5 +1,8 @@
 package com.forensiccybertech.eagleye.ui.more
 
+import com.forensiccybertech.eagleye.ui.components.AutoRefresh
+import com.forensiccybertech.eagleye.data.EventType
+import kotlinx.coroutines.Job
 import com.forensiccybertech.eagleye.ui.components.EmptyState
 import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.material.icons.filled.Download
@@ -167,7 +170,7 @@ private fun LoadMore(visible: Boolean, loading: Boolean, onClick: () -> Unit) {
 data class RulesUi(
     val rules: List<IoaRule> = emptyList(), val total: Int = 0, val loading: Boolean = true, val loadingMore: Boolean = false, val error: String? = null,
     val status: String? = null, val eventType: String? = null, val groupId: String? = null,
-    val eventTypes: List<String> = emptyList(), val groups: List<RuleGroup> = emptyList(), val details: Map<String, IoaRule> = emptyMap(),
+    val eventTypes: List<EventType> = emptyList(), val groups: List<RuleGroup> = emptyList(), val details: Map<String, IoaRule> = emptyMap(),
     val busy: Boolean = false, val actionError: String? = null, val notice: String? = null,
 )
 
@@ -182,29 +185,35 @@ internal suspend fun <T> writing(set: (busy: Boolean, error: String?, notice: St
 class RulesViewModel(private val app: EagleEyeApp) : ViewModel() {
     private val _ui = MutableStateFlow(RulesUi())
     val ui: StateFlow<RulesUi> = _ui
+    private var job: Job? = null
 
-    init {
-        refresh()
+    init { refresh() }
+
+    fun setStatus(v: String?) { _ui.value = _ui.value.copy(status = v); refresh() }
+    fun setEventType(v: String?) { _ui.value = _ui.value.copy(eventType = v); refresh() }
+    fun setGroup(v: String?) { _ui.value = _ui.value.copy(groupId = v); refresh() }
+
+    /** Reloads the list, the event-type and group dropdowns, and the details of any rule whose card is open, so nothing stays stale. */
+    fun refresh() { load(true); reloadLookups() }
+    fun loadMore() { val s = _ui.value; if (!s.loading && !s.loadingMore && s.rules.size < s.total) load(false) }
+
+    private fun reloadLookups() {
         viewModelScope.launch {
             runCatching { IoaParser.eventTypes(app.api.ioa.eventTypes().use { it.string() }) }.getOrNull()?.let { _ui.value = _ui.value.copy(eventTypes = it) }
             runCatching { IoaParser.groups(app.api.ioa.groups().use { it.string() }) }.getOrNull()?.let { _ui.value = _ui.value.copy(groups = it) }
         }
     }
 
-    fun setStatus(v: String?) { _ui.value = _ui.value.copy(status = v); refresh() }
-    fun setEventType(v: String?) { _ui.value = _ui.value.copy(eventType = v); refresh() }
-    fun setGroup(v: String?) { _ui.value = _ui.value.copy(groupId = v); refresh() }
-    fun refresh() = load(true)
-    fun loadMore() { val s = _ui.value; if (!s.loading && !s.loadingMore && s.rules.size < s.total) load(false) }
-
     private fun load(reset: Boolean) {
-        viewModelScope.launch {
+        job?.cancel()
+        job = viewModelScope.launch {
             val f = _ui.value
             _ui.value = f.copy(loading = reset, loadingMore = !reset, error = null)
             try {
                 val p = IoaParser.rules(app.api.ioa.rules(PAGE, if (reset) 0 else f.rules.size, f.status, f.eventType, f.groupId).use { it.string() })
                 val cur = _ui.value
                 _ui.value = cur.copy(rules = (if (reset) p.rules else cur.rules + p.rules).distinctBy { it.id }, total = p.total, loading = false, loadingMore = false)
+                if (reset) cur.details.keys.forEach { id -> if (p.rules.any { it.id == id }) reloadDetail(id) }
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 _ui.value = _ui.value.copy(error = errorMessage(e), loading = false, loadingMore = false)
             }
@@ -215,10 +224,12 @@ class RulesViewModel(private val app: EagleEyeApp) : ViewModel() {
     fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
     fun clearError() { _ui.value = _ui.value.copy(actionError = null) }
     suspend fun fields(eventType: String) = IoaParser.fields(app.api.ioa.fields(eventType).use { it.string() })
+    suspend fun validateRegex(regex: String) = app.api.writer.validateRegex(regex)
 
+    /** After any change: reload the list and dropdowns, and re-fetch the changed rule so an open card never shows stale data. */
     private fun afterWrite(id: String?) {
-        if (id != null) _ui.value = _ui.value.copy(details = _ui.value.details - id)
         refresh()
+        if (id != null) reloadDetail(id)
     }
 
     /** Create ([id] = null) or update a rule. [onDone] runs only on success so the editor can close. */
@@ -231,24 +242,48 @@ class RulesViewModel(private val app: EagleEyeApp) : ViewModel() {
         }
     }
 
-    fun usbBlock(serials: List<String>, onDone: () -> Unit) {
-        viewModelScope.launch { if (writing(::mark, "USB block rule created") { app.api.writer.usbBlock(serials) }) { refresh(); onDone() } }
+    /** "Create a new group" from inside the rule form: creates it, refreshes the group dropdown and hands back the new group's id. */
+    fun createGroup(name: String, onCreated: (String?) -> Unit) {
+        viewModelScope.launch {
+            var id: String? = null
+            val ok = writing(::mark, "Group created") {
+                app.api.writer.createGroup(name, "")
+                val groups = IoaParser.groups(app.api.ioa.groups().use { it.string() })
+                _ui.value = _ui.value.copy(groups = groups)
+                id = groups.lastOrNull { it.name == name }?.id
+            }
+            onCreated(if (ok) id else null)
+        }
     }
 
-    fun toggle(r: IoaRule) {
-        val next = if (r.status == "active") "disable" else "active"
-        viewModelScope.launch { if (writing(::mark, if (next == "active") "Rule enabled" else "Rule disabled") { app.api.writer.setRuleStatus(r.id, next) }) afterWrite(r.id) }
+    fun usbBlock(whitelist: List<String>?, blocklist: List<String>?, dsc: Boolean, onDone: () -> Unit) {
+        viewModelScope.launch { if (writing(::mark, "USB block rule applied") { app.api.writer.usbBlock(whitelist, blocklist, dsc) }) { refresh(); onDone() } }
     }
 
-    fun move(r: IoaRule, groupId: String) {
-        viewModelScope.launch { if (writing(::mark, "Rule moved") { app.api.writer.moveRule(r.id, groupId) }) afterWrite(r.id) }
+    /** DSC switch on the USB Block Rule: block the storage partition only (on) or the whole device (off). */
+    fun setDsc(r: IoaRule, on: Boolean) {
+        viewModelScope.launch {
+            if (writing(::mark, if (on) "DSC mode on" else "DSC mode off") { app.api.writer.setAutoAction(r.id, if (on) "block_storage_only" else "block_device") }) afterWrite(r.id)
+        }
     }
 
     fun delete(r: IoaRule) {
-        viewModelScope.launch { if (writing(::mark, "Rule deleted") { app.api.writer.deleteRule(r.id) }) afterWrite(r.id) }
+        viewModelScope.launch {
+            if (writing(::mark, "Rule deleted") { app.api.writer.deleteRule(r.id) }) {
+                _ui.value = _ui.value.copy(details = _ui.value.details - r.id)
+                refresh()
+            }
+        }
     }
 
-    /** Conditions, exclusions and MITRE mapping come from the single-rule endpoint, fetched when a card is expanded. */
+    private fun reloadDetail(id: String) {
+        viewModelScope.launch {
+            val d = try { IoaParser.ruleDetail(app.api.ioa.rule(id).use { it.string() }) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+            if (d != null) _ui.value = _ui.value.copy(details = _ui.value.details + (id to d))
+        }
+    }
+
+    /** Conditions and MITRE mapping come from the single-rule endpoint, fetched when a card is opened. Cached copies are kept fresh by [afterWrite] and [refresh]. */
     fun loadDetail(id: String, onFail: () -> Unit = {}) {
         if (_ui.value.details.containsKey(id)) return
         viewModelScope.launch {
@@ -270,14 +305,18 @@ private fun RulesScreen(app: EagleEyeApp) {
     var creating by remember { mutableStateOf(false) }
     var editId by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<IoaRule?>(null) }
+    var dscAsk by remember { mutableStateOf<IoaRule?>(null) }
     var usb by remember { mutableStateOf(false) }
+    // Keep the list current like the console does, but never underneath an open form or dialog.
+    AutoRefresh(enabled = !creating && editId == null && !usb && deleting == null && dscAsk == null && !ui.busy && ui.rules.size <= PAGE) { vm.refresh() }
     LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.clearNotice() } }
-    if (usb) UsbBlockDialog(ui.busy, ui.actionError, { serials -> vm.usbBlock(serials) { usb = false } }, { usb = false; vm.clearError() })
+    if (usb) UsbBlockDialog(ui.busy, ui.actionError, { w, b, dsc -> vm.usbBlock(w, b, dsc) { usb = false } }, { usb = false; vm.clearError() })
     LaunchedEffect(editId) { editId?.let { id -> vm.loadDetail(id) { editId = null } } }
     val editing = editId?.let { ui.details[it] }
     if (creating || editing != null) {
         RuleEditorDialog(
-            initial = editing, eventTypes = ui.eventTypes, groups = ui.groups, loadFields = vm::fields, busy = ui.busy, error = ui.actionError,
+            initial = editing, eventTypes = ui.eventTypes, groups = ui.groups, loadFields = vm::fields, validateRegex = vm::validateRegex,
+            onCreateGroup = vm::createGroup, busy = ui.busy, error = ui.actionError,
             onSave = { input -> vm.save(editing?.id, input) { creating = false; editId = null } },
             onDismiss = { creating = false; editId = null; vm.clearError() },
         )
@@ -285,13 +324,20 @@ private fun RulesScreen(app: EagleEyeApp) {
     deleting?.let { r ->
         ConfirmDialog("Delete rule", "Delete \"${r.title}\"? This cannot be undone.", "Delete", { vm.delete(r); deleting = null }, { deleting = null })
     }
+    dscAsk?.let { r ->
+        val turnOn = r.autoAction != "block_storage_only"
+        ConfirmDialog(if (turnOn) "Enable Digital Signature" else "Disable Digital Signature",
+            if (turnOn) "Turn on DSC mode for \"${r.title}\"? The rule will block only the storage partition; the SmartCard interface stays active."
+            else "Turn off DSC mode for \"${r.title}\"? The rule will block the entire USB device, not just storage.",
+            "OK", { vm.setDsc(r, turnOn); dscAsk = null }, { dscAsk = null })
+    }
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
             item {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (app.can(Perm.CUSTOM_RULE_WRITE)) {
-                        Button({ creating = true }, Modifier.weight(1f)) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  New rule") }
-                        OutlinedButton({ usb = true }, Modifier.weight(1f)) { Text("USB block") }
+                        Button({ creating = true }, Modifier.weight(1f)) { Icon(Icons.Filled.Add, null, Modifier.size(18.dp)); Text("  Add Rule") }
+                        OutlinedButton({ usb = true }, Modifier.weight(1f)) { Text("Block USB") }
                     }
                 }
             }
@@ -304,8 +350,8 @@ private fun RulesScreen(app: EagleEyeApp) {
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DropdownChip("Status", ui.status?.replaceFirstChar { it.uppercase() } ?: "All",
                         listOf<Pair<String?, String>>(null to "All status", "active" to "Active", "disable" to "Disabled"), vm::setStatus, active = ui.status != null)
-                    DropdownChip("Event", ui.eventType ?: "All",
-                        listOf<Pair<String?, String>>(null to "All event types") + ui.eventTypes.map { it to it }, vm::setEventType, active = ui.eventType != null)
+                    DropdownChip("Event", ui.eventTypes.firstOrNull { it.key == ui.eventType }?.label ?: ui.eventType ?: "All",
+                        listOf<Pair<String?, String>>(null to "All event types") + ui.eventTypes.map { it.key to it.label }, vm::setEventType, active = ui.eventType != null)
                     DropdownChip("Group", ui.groups.firstOrNull { it.id == ui.groupId }?.name ?: "All",
                         listOf<Pair<String?, String>>(null to "All groups") + ui.groups.map { it.id to it.name }, vm::setGroup, active = ui.groupId != null)
                 }
@@ -314,8 +360,8 @@ private fun RulesScreen(app: EagleEyeApp) {
             if (!creating && editId == null) ui.actionError?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
             if (ui.rules.isEmpty() && !ui.loading && ui.error == null) item { EmptyState("No custom rules match the current filters.") }
             items(ui.rules, key = { it.id }) { r ->
-                RuleCard(r, ui.details[r.id], ui.groups, ui.busy, app.can(Perm.CUSTOM_RULE_UPDATE), app.can(Perm.CUSTOM_RULE_DELETE), onExpand = { id -> vm.loadDetail(id) },
-                    onToggle = { vm.toggle(r) }, onEdit = { editId = r.id }, onDelete = { deleting = r }, onMove = { g -> vm.move(r, g) })
+                RuleCard(r, ui.details[r.id], ui.busy, app.can(Perm.CUSTOM_RULE_UPDATE), app.can(Perm.CUSTOM_RULE_DELETE), onExpand = { id -> vm.loadDetail(id) },
+                    onEdit = { editId = r.id }, onDelete = { deleting = r }, onDsc = { dscAsk = r })
             }
             item { LoadMore(ui.rules.size < ui.total, ui.loadingMore, vm::loadMore) }
         }
@@ -324,14 +370,17 @@ private fun RulesScreen(app: EagleEyeApp) {
 
 @Composable
 private fun RuleCard(
-    r: IoaRule, detail: IoaRule?, groups: List<RuleGroup>, busy: Boolean, canEdit: Boolean, canDelete: Boolean, onExpand: (String) -> Unit,
-    onToggle: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit, onMove: (String) -> Unit,
+    r: IoaRule, detail: IoaRule?, busy: Boolean, canEdit: Boolean, canDelete: Boolean, onExpand: (String) -> Unit,
+    onEdit: () -> Unit, onDelete: () -> Unit, onDsc: () -> Unit,
 ) {
     val e = Eagle.colors
     var open by rememberSaveable(r.id) { mutableStateOf(false) }
     val active = r.status == "active"
+    val isUsbBlock = r.title == "USB Block Rule" && r.autoAction in listOf("block_storage_only", "block_device")
+    // A card that was open when the screen was recreated has no cached detail yet: fetch it instead of waiting forever.
+    LaunchedEffect(open, detail == null) { if (open && detail == null) onExpand(r.id) }
     Card(
-        Modifier.fillMaxWidth().interactive({ open = !open; if (open) onExpand(r.id) }).animateContentSize(),
+        Modifier.fillMaxWidth().interactive({ open = !open }).animateContentSize(),
         shape = RoundedCornerShape(8.dp), colors = eagleCardColors(), border = BorderStroke(1.dp, e.border),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -347,9 +396,15 @@ private fun RuleCard(
                 if (r.autoAction.isNotEmpty()) MonoPill(r.autoAction, e.warning)
                 r.groups.forEach { MonoPill(it, MaterialTheme.colorScheme.secondary) }
             }
+            if (isUsbBlock && canEdit) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("DSC mode (block storage only)", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                androidx.compose.material3.Switch(r.autoAction == "block_storage_only", { onDsc() }, enabled = !busy)
+            }
             if (open) {
                 val d = detail
-                if (d == null) Text("Loading details…", style = MaterialTheme.typography.bodySmall)
+                if (d == null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp); Text("Loading details…", style = MaterialTheme.typography.bodySmall)
+                }
                 else {
                     if (d.description.isNotEmpty()) Text(d.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LabeledBlock("Tactic", d.tactic)
@@ -358,11 +413,7 @@ private fun RuleCard(
                     if (d.exclusions.isNotEmpty()) LabeledBlock("Exclusions", d.exclusions.joinToString("\n"))
                     LabeledBlock("Rule ID", r.id)
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (canEdit) {
-                            OutlinedButton(onToggle, enabled = !busy) { Text(if (active) "Disable" else "Enable") }
-                            OutlinedButton(onEdit, enabled = !busy) { Icon(Icons.Filled.Edit, null, Modifier.size(16.dp)); Text("  Edit") }
-                            DropdownChip("Move to", "group", groups.filter { it.id !in d.groupIds }.map { it.id to it.name }, { it?.let(onMove) })
-                        }
+                        if (canEdit) OutlinedButton(onEdit, enabled = !busy) { Icon(Icons.Filled.Edit, null, Modifier.size(16.dp)); Text("  Edit") }
                         if (canDelete) TextButton(onDelete, enabled = !busy) { Text("Delete", color = MaterialTheme.colorScheme.error) }
                     }
                 }
@@ -381,9 +432,11 @@ data class GroupsUi(
 class GroupsViewModel(private val app: EagleEyeApp) : ViewModel() {
     private val _ui = MutableStateFlow(GroupsUi())
     val ui: StateFlow<GroupsUi> = _ui
+    private var job: Job? = null
     init { refresh() }
     fun refresh() {
-        viewModelScope.launch {
+        job?.cancel()
+        job = viewModelScope.launch {
             _ui.value = _ui.value.copy(loading = true, error = null)
             try { _ui.value = _ui.value.copy(groups = IoaParser.groups(app.api.ioa.groups().use { it.string() }), loading = false) }
             catch (e: CancellationException) { throw e }
@@ -419,7 +472,10 @@ private fun GroupsScreen(app: EagleEyeApp) {
     var dialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<RuleGroup?>(null) }
     var deleting by remember { mutableStateOf<RuleGroup?>(null) }
+    var assigning by remember { mutableStateOf<RuleGroup?>(null) }
+    AutoRefresh(enabled = !dialog && deleting == null && assigning == null && !ui.busy) { vm.refresh() }
     LaunchedEffect(ui.notice) { ui.notice?.let { Toast.makeText(ctx, it, Toast.LENGTH_SHORT).show(); vm.clearNotice() } }
+    assigning?.let { g -> AssignDevicesDialog(app, g, onChanged = vm::refresh, onDismiss = { assigning = null }) }
     if (dialog) GroupDialog(editing, ui.busy, ui.actionError, { n, d -> vm.save(editing?.id, n, d) { dialog = false; editing = null } }, { dialog = false; editing = null; vm.clearError() })
     deleting?.let { g ->
         ConfirmDialog("Delete group", "Delete \"${g.name}\"? Rules and devices assigned to it lose this group. This cannot be undone.", "Delete",
@@ -446,6 +502,7 @@ private fun GroupsScreen(app: EagleEyeApp) {
                             if (app.can(Perm.CUSTOM_RULE_DELETE)) IconButton({ deleting = g }, enabled = !ui.busy) { Icon(Icons.Filled.Delete, "Delete group", tint = MaterialTheme.colorScheme.error) }
                         }
                         if (g.description.isNotEmpty()) Text(g.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (app.can(Perm.CUSTOM_RULE_UPDATE)) OutlinedButton({ assigning = g }, enabled = !ui.busy) { Text("Assign devices") }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MonoPill("${g.ruleCount} RULES")
                             MonoPill("${g.agentCount} DEVICES", MaterialTheme.colorScheme.secondary)
@@ -514,6 +571,7 @@ class ActionsViewModel(private val app: EagleEyeApp, private val type: String) :
 private fun ActionsScreen(app: EagleEyeApp, type: String, title: String) {
     val vm: ActionsViewModel = viewModel(key = type, factory = viewModelFactory { initializer { ActionsViewModel(app, type) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh(enabled = ui.actions.size <= PAGE) { vm.refresh() }
     var query by rememberSaveable(type) { mutableStateOf("") }
     val e = Eagle.colors
     val ctx = LocalContext.current

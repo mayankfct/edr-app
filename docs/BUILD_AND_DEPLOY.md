@@ -78,11 +78,13 @@ Write actions (the only ones, all on the Custom IOA pages; bodies copied from th
 |---|---|
 | New / edit group | `POST /api/v1/custom-rule-groups` / `PUT /api/v1/custom-rule-groups/{id}` body `{name, description}` |
 | Delete group | `DELETE /api/v1/custom-rule-groups/{id}` |
-| New / edit rule | `POST /api/v1/custom-rules` / `PUT /api/v1/custom-rules/{id}` body `{title, description, event_type, severity, status, auto_action, group_id, conditions:[{field,regex}], exclusions:[{field,regex}]}` |
-| Enable/disable, move to group | `PUT /api/v1/custom-rules/{id}` body `{status}` / `{group_id}` (partial update, as the console does) |
+| New / edit rule | `POST /api/v1/custom-rules` / `PUT /api/v1/custom-rules/{id}` body `{title, description, event_type, severity, status, group_ids:[...], conditions:[{field,regex}]}` (one regex per detection field of the event type, exactly the console form) |
+| DSC switch (USB Block Rule) | `PUT /api/v1/custom-rules/{id}` body `{auto_action: block_storage_only\|block_device}` |
 | Delete rule | `DELETE /api/v1/custom-rules/{id}` |
-| Field suggestions in the rule form | `GET /api/v1/custom-rules/fields?event_type=` |
-| USB-block rule | `POST /api/v1/custom-rules/usb-block` body `{whitelist_serials:[...]}` |
+| Detection fields in the rule form | `GET /api/v1/custom-rules/fields?event_type=` -> `{fields:[{key,label,hint,placeholder}]}`; regexes checked with `POST /custom-rules/validate-regex` `{regex}` -> `{valid}` |
+| Event types | `GET /api/v1/custom-rules/event-types` -> `{event_types:[{key,label}]}` |
+| Group devices | `GET /api/v1/custom-rule-groups/{id}/agents`; assign `PUT .../agents {agent_ids}` (full membership); remove `DELETE .../agents {agent_ids}` |
+| Block USB devices | `POST /api/v1/custom-rules/usb-block` body `{dsc_storage_block}` (block all) or `{whitelist_serials, blocklist_serials, dsc_storage_block}` |
 | Add device to rule group | `PUT /api/v1/custom-rule-groups/{id}/agents` body `{agent_ids:[...]}` |
 | Isolate / release / force-update | `POST /api/v1/tenants/{tenant}/hosts/{host}/isolate` / `unisolate` / `force-update` (tenant from the host row, else `GET auth /api/me`) |
 | Restart / uninstall agent | `POST /api/v1/agents/{id}/restart` / `uninstall` |
@@ -90,7 +92,7 @@ Write actions (the only ones, all on the Custom IOA pages; bodies copied from th
 Every device action asks for confirmation first. Paths come from the console bundle; request bodies and tenant lookup are unverified live.
 
 Other additions: tapping an alert notification opens that alert (`GET /api/v1/alerts/{id}`); Export alerts/devices as CSV from the menu (`format=csv`, shared via the Android share sheet, cached file deleted on the next export); FLAG_SECURE blocks screenshots and recents thumbnails; auto sign-out after 15 minutes idle; GitHub Actions workflow builds a debug APK and runs unit tests.
-Regexes are only checked on the device (Kotlin `Regex`); the server's `POST /custom-rules/validate-regex` is not called.
+Auth server responses are wrapped: `/api/me` -> `{data:{tenant_id,...}}`, `/api/auth/permissions` -> `{data:{permissions:[...]}}`.
 
 Not included: Removable Device page, notification recipients, isolation policy (not in the console bundle), force-uninstall and bulk actions, alert triage (no API found), FCM push (needs backend), multi-tenant switching, certificate pinning.
 

@@ -1,5 +1,6 @@
 package com.forensiccybertech.eagleye.ui.vulns
 
+import com.forensiccybertech.eagleye.ui.components.AutoRefresh
 import com.forensiccybertech.eagleye.ui.components.EmptyState
 import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.foundation.BorderStroke
@@ -126,6 +127,7 @@ private fun MoreButton(visible: Boolean, loading: Boolean, onClick: () -> Unit) 
 fun SoftwareScreen(app: EagleEyeApp, host: String?) {
     val vm: SoftwareViewModel = viewModel(key = "software-${host.orEmpty()}", factory = viewModelFactory { initializer { SoftwareViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh(enabled = ui.items.size <= PAGE) { vm.refresh() }
     var query by rememberSaveable { mutableStateOf("") }
     val e = Eagle.colors
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
@@ -171,6 +173,7 @@ private fun SoftwareCard(s: SoftwareItem) {
 fun AppsScreen(app: EagleEyeApp, host: String?) {
     val vm: AppsViewModel = viewModel(key = "apps-${host.orEmpty()}", factory = viewModelFactory { initializer { AppsViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh(enabled = ui.items.size <= PAGE) { vm.refresh() }
     val e = Eagle.colors
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
@@ -235,6 +238,7 @@ class ScansViewModel(private val app: EagleEyeApp, private val host: String?) : 
 fun ScansScreen(app: EagleEyeApp, host: String?) {
     val vm: ScansViewModel = viewModel(key = "scans-${host.orEmpty()}", factory = viewModelFactory { initializer { ScansViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh { vm.refresh() }
     val e = Eagle.colors
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
@@ -295,6 +299,7 @@ class InsightsViewModel(private val app: EagleEyeApp, private val host: String?)
 fun VulnInsights(app: EagleEyeApp, host: String?) {
     val vm: InsightsViewModel = viewModel(key = "insights-${host.orEmpty()}", factory = viewModelFactory { initializer { InsightsViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh { vm.refresh() }
     val e = Eagle.colors
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         ui.error?.let { com.forensiccybertech.eagleye.ui.components.ErrorState(it, vm::refresh) }

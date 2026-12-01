@@ -1,5 +1,6 @@
 package com.forensiccybertech.eagleye.ui.vulns
 
+import com.forensiccybertech.eagleye.ui.components.AutoRefresh
 import com.forensiccybertech.eagleye.ui.components.EmptyState
 import com.forensiccybertech.eagleye.ui.components.ErrorState
 import com.forensiccybertech.eagleye.data.StatsParser
@@ -149,6 +150,7 @@ class VulnsViewModel(private val app: EagleEyeApp, private val host: String?) : 
 private fun FindingsScreen(app: EagleEyeApp, host: String?) {
     val vm: VulnsViewModel = viewModel(key = "findings-${host.orEmpty()}", factory = viewModelFactory { initializer { VulnsViewModel(app, host) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh(enabled = ui.findings.size <= PAGE) { vm.refresh() }
     var kevOnly by remember { mutableStateOf(false) }
     val e = Eagle.colors
     val listState = rememberLazyListState()

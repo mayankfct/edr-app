@@ -25,7 +25,6 @@ Source of truth: the console's own frontend bundle (`vanguard.eagleyesoc.ai/asse
 | Call | Why not |
 |---|---|
 | `POST /agents/{id}/force-uninstall` | Deliberately blocked: destructive, skips the normal uninstall safeguards |
-| `POST /custom-rules/validate-regex` | Regexes are checked on the device instead (the server may use a different regex dialect) |
 | `GET /hosts?format=csv`, `GET /alerts?format=csv`, `GET /stats/*?format=csv` | Alerts and devices CSV are used; stats CSV is not |
 
 ## Permissions
@@ -45,3 +44,7 @@ The app reads `GET auth /api/auth/permissions` and hides controls the user lacks
 ## Tests (`./gradlew testDebugUnitTest`)
 
 Guard allow/deny matrix, error classification and leak checks, alert/stats/vuln/IOA/console parsers, recipient validation, and the write layer against a mock server (paths, bodies, Origin header, error mapping, tenant and permission lookups). UI is not covered by automated tests.
+
+## Frontend source
+
+Forms and behaviours were checked against the console's frontend source (`akshay-dholakiya/edr-frontend`, `src/module/component/custom-ioa/*`, `src/services/customIOAService.js`, `layouts/AppLayout.jsx`): rule form fields and payload, Block USB modal, Assign Agent flow, DSC toggle, and the wrapped auth responses. The console refreshes data on window focus and after every change; the app does the same (`AutoRefresh`: on screen entry, on app resume, every 30 s while visible, paused under open dialogs and deep in paged lists) and re-reads lists, dropdowns and details after each write.

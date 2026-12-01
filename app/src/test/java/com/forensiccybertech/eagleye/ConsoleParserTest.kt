@@ -46,6 +46,18 @@ class ConsoleParserTest {
         assertTrue(ConsoleParser.requireConsent("garbage"))
     }
 
+    @Test fun permissionsAreWrappedInDataLikeTheConsoleExpects() {
+        assertEquals(setOf("edr:alert_read"), ConsoleParser.permissions("""{"data":{"permissions":["edr:alert_read"]}}"""))
+    }
+
+    @Test fun tenantIdFromTheWrappedMeResponse() {
+        assertEquals("T1", ConsoleParser.tenantId("""{"data":{"tenant_id":"T1","email":"a@b.co"}}"""))
+        assertEquals("T2", ConsoleParser.tenantId("""{"tenant_id":"T2"}"""))
+        assertEquals("T3", ConsoleParser.tenantId("""{"user":{"tenant_id":"T3"}}"""))
+        assertNull(ConsoleParser.tenantId("""{"data":{}}"""))
+        assertNull(ConsoleParser.tenantId("garbage"))
+    }
+
     @Test fun permissions() {
         assertEquals(setOf("edr:alert_read", "edr:host_isolate"), ConsoleParser.permissions("""{"permissions":["edr:alert_read","edr:host_isolate"]}"""))
         assertEquals(setOf("a"), ConsoleParser.permissions("""["a"]"""))

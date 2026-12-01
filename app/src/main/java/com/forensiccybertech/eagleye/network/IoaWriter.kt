@@ -21,9 +21,10 @@ import java.io.IOException
 /** The server (or the local guard) rejected a change; [message] is safe to show to the user. */
 class WriteException(val code: Int, override val message: String) : IOException(message)
 
+/** The console's rule form: title, description, event type, severity, status, groups and one regex per detection field. */
 data class RuleInput(
     val title: String, val description: String, val eventType: String, val severity: String, val status: String,
-    val autoAction: String, val groupId: String?, val conditions: List<FieldRegex>, val exclusions: List<FieldRegex>,
+    val groupIds: List<String>, val conditions: List<FieldRegex>,
 )
 
 /**
@@ -73,8 +74,13 @@ class IoaWriter(
 
     suspend fun createRule(r: RuleInput) = send("POST", "/api/v1/custom-rules", body(r))
     suspend fun updateRule(id: String, r: RuleInput) = send("PUT", "/api/v1/custom-rules/$id", body(r))
-    suspend fun setRuleStatus(id: String, status: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("status", status) })
-    suspend fun moveRule(id: String, groupId: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("group_id", groupId) })
+    /** DSC switch on the USB Block Rule row: block_storage_only (storage partition only) or block_device (whole device). */
+    suspend fun setAutoAction(id: String, action: String) = send("PUT", "/api/v1/custom-rules/$id", buildJsonObject { put("auto_action", action) })
+    /** Server-side regex check used by the rule form. Returns null if the check itself couldn't be done (then the caller falls back to a local check). */
+    suspend fun validateRegex(regex: String): Boolean? = try {
+        val o = Json.parseToJsonElement(send("POST", "/api/v1/custom-rules/validate-regex", buildJsonObject { put("regex", regex) })) as? JsonObject
+        (o?.get("valid") as? JsonPrimitive)?.content?.let { it == "true" }
+    } catch (e: Exception) { null }
     suspend fun deleteRule(id: String) = send("DELETE", "/api/v1/custom-rules/$id", null)
     // Settings: alert e-mail recipients and the live-response consent switch.
     suspend fun addRecipient(tenant: String, email: String, name: String, minSeverity: Int) =
@@ -104,8 +110,13 @@ class IoaWriter(
         }.getOrNull()
     }
 
-    suspend fun usbBlock(serials: List<String>) =
-        send("POST", "/api/v1/custom-rules/usb-block", buildJsonObject { put("whitelist_serials", JsonArray(serials.map { JsonPrimitive(it) })) })
+    /** Console "Block USB Devices": block all (only dsc flag) or allow/block specific serials. */
+    suspend fun usbBlock(whitelist: List<String>?, blocklist: List<String>?, dscStorageBlock: Boolean) =
+        send("POST", "/api/v1/custom-rules/usb-block", buildJsonObject {
+            if (whitelist != null) put("whitelist_serials", JsonArray(whitelist.map { JsonPrimitive(it) }))
+            if (blocklist != null) put("blocklist_serials", JsonArray(blocklist.map { JsonPrimitive(it) }))
+            put("dsc_storage_block", dscStorageBlock)
+        })
 
     /** Put devices into / take devices out of a rule group (same calls as the console's group page). */
     suspend fun assignAgents(groupId: String, agentIds: List<String>) =
@@ -127,8 +138,7 @@ class IoaWriter(
     suspend fun tenantId(): String? = tenantCache ?: withContext(Dispatchers.IO) {
         runCatching {
             http.newCall(Request.Builder().url("$authBase/api/me").get().build()).execute().use { r ->
-                val o = Json.parseToJsonElement(r.body?.string().orEmpty()) as JsonObject
-                (o["tenant_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content
+                com.forensiccybertech.eagleye.data.ConsoleParser.tenantId(r.body?.string().orEmpty())
             }
         }.getOrNull()?.also { tenantCache = it }
     }
@@ -138,9 +148,7 @@ class IoaWriter(
     private fun body(r: RuleInput) = buildJsonObject {
         put("title", r.title); put("description", r.description); put("event_type", r.eventType)
         put("severity", r.severity); put("status", r.status)
-        if (r.autoAction.isNotEmpty()) put("auto_action", r.autoAction)
-        r.groupId?.let { put("group_id", it) }
+        put("group_ids", JsonArray(r.groupIds.map { JsonPrimitive(it) }))
         put("conditions", pairs(r.conditions))
-        put("exclusions", pairs(r.exclusions))
     }
 }

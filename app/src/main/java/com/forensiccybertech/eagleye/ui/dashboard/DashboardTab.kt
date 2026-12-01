@@ -1,5 +1,6 @@
 package com.forensiccybertech.eagleye.ui.dashboard
 
+import com.forensiccybertech.eagleye.ui.components.AutoRefresh
 import com.forensiccybertech.eagleye.ui.components.EmptyState
 import com.forensiccybertech.eagleye.ui.components.ErrorState
 import androidx.compose.foundation.border
@@ -127,6 +128,7 @@ class DashboardViewModel(private val app: EagleEyeApp) : ViewModel() {
 fun DashboardTab(app: EagleEyeApp, onOpenAlert: (Alert) -> Unit, onSeeAllAlerts: () -> Unit) {
     val vm: DashboardViewModel = viewModel(factory = viewModelFactory { initializer { DashboardViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh { vm.refresh() }
     // The API window is a rolling 7 days, so it touches 8 calendar days and the oldest one is only partly covered
     // (its bar would shrink as the window slides). Show the last 7 full-or-current days only.
     val days = remember(ui.buckets) { ui.buckets.byDay().let { if (it.size > 7) it.takeLast(7) else it } }

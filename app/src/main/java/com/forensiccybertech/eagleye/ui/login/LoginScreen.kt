@@ -111,6 +111,11 @@ fun LoginScreen(app: EagleEyeApp, sessionExpired: Boolean) = EagleEyeTheme(darkT
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = e.chip, unfocusedContainerColor = e.chip,
         focusedBorderColor = Cyan, unfocusedBorderColor = Color.Transparent,
+        // The login card is always dark, so text colours must not follow the (possibly light) app theme.
+        focusedTextColor = Color(0xFFE8F0FC), unfocusedTextColor = Color(0xFFE8F0FC), disabledTextColor = Color(0xFF8FA3BF),
+        cursorColor = Cyan, focusedPlaceholderColor = Color(0xFF8FA3BF), unfocusedPlaceholderColor = Color(0xFF8FA3BF),
+        focusedLeadingIconColor = Color(0xFFB8C7DD), unfocusedLeadingIconColor = Color(0xFFB8C7DD),
+        focusedTrailingIconColor = Color(0xFFB8C7DD), unfocusedTrailingIconColor = Color(0xFFB8C7DD),
     )
 
     Box(Modifier.fillMaxSize().background(Backdrop)) {
@@ -139,17 +144,17 @@ fun LoginScreen(app: EagleEyeApp, sessionExpired: Boolean) = EagleEyeTheme(darkT
                 Text("Email or username", fontWeight = FontWeight.SemiBold, color = Color(0xFFD4E4FA))
                 OutlinedTextField(
                     identifier, { identifier = it }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
-                    placeholder = { Text("analyst@company.com") }, leadingIcon = { Icon(Icons.Filled.Person, null) },
+                    placeholder = { Text("analyst@company.com") }, leadingIcon = { Icon(Icons.Filled.Person, null, tint = Color(0xFFB8C7DD)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("Password", fontWeight = FontWeight.SemiBold, color = Color(0xFFD4E4FA), modifier = Modifier.padding(top = 4.dp))
                 OutlinedTextField(
                     password, { password = it }, singleLine = true, shape = RoundedCornerShape(14.dp), colors = fieldColors,
-                    leadingIcon = { Icon(Icons.Filled.Lock, null) },
-                    trailingIcon = { IconButton({ showPassword = !showPassword }) { Icon(if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (showPassword) "Hide password" else "Show password") } },
+                    leadingIcon = { Icon(Icons.Filled.Lock, null, tint = Color(0xFFB8C7DD)) },
+                    trailingIcon = { IconButton({ showPassword = !showPassword }) { Icon(if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, if (showPassword) "Hide password" else "Show password", tint = Color(0xFFB8C7DD)) } },
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(keyboardType = if (showPassword) KeyboardType.VisiblePassword else KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { vm.login(identifier, password) }),
                     modifier = Modifier.fillMaxWidth()
                 )

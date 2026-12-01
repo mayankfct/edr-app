@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalContext
 import com.forensiccybertech.eagleye.data.AlertParser
+import com.forensiccybertech.eagleye.util.saveCsvToDownloads
 import com.forensiccybertech.eagleye.util.shareCsv
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -119,7 +120,8 @@ fun MainScaffold(app: EagleEyeApp) {
         scope.launch {
             try {
                 val csv = if (what == "alerts") app.api.alerts.alertsCsv().use { it.string() } else app.api.hosts.hostsCsv().use { it.string() }
-                shareCsv(ctx, what, csv)
+                val saved = saveCsvToDownloads(ctx, what, csv)
+                if (saved != null) Toast.makeText(ctx, "Saved to $saved", Toast.LENGTH_LONG).show() else shareCsv(ctx, what, csv)
             } catch (e: CancellationException) { throw e } catch (e: Exception) { Toast.makeText(ctx, "Export failed. Check your connection.", Toast.LENGTH_SHORT).show() }
             finally { exporting = false }
         }

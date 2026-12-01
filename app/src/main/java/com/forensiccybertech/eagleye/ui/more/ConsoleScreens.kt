@@ -1,5 +1,6 @@
 package com.forensiccybertech.eagleye.ui.more
 
+import com.forensiccybertech.eagleye.ui.components.AutoRefresh
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
@@ -134,6 +135,7 @@ class DevicesViewModel(private val app: EagleEyeApp) : ViewModel() {
 fun RemovableDevicesScreen(app: EagleEyeApp) {
     val vm: DevicesViewModel = viewModel(factory = viewModelFactory { initializer { DevicesViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh(enabled = ui.events.size <= 25) { vm.refresh() }
     var query by rememberSaveable { mutableStateOf("") }
     val shown = remember(ui.events, query) {
         ui.events.filter { query.isBlank() || it.deviceName.contains(query, true) || it.ruleName.contains(query, true) || it.hostname.contains(query, true) }
@@ -213,6 +215,7 @@ class InstallViewModel(private val app: EagleEyeApp) : ViewModel() {
 fun InstallScreen(app: EagleEyeApp) {
     val vm: InstallViewModel = viewModel(factory = viewModelFactory { initializer { InstallViewModel(app) } })
     val ui by vm.ui.collectAsStateWithLifecycle()
+    AutoRefresh { vm.refresh() }
     val e = Eagle.colors
     PullToRefreshBox(isRefreshing = ui.loading, onRefresh = vm::refresh, modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(16.dp)) {
@@ -325,6 +328,7 @@ fun SettingsScreen(app: EagleEyeApp) {
     var editing by remember { mutableStateOf<Recipient?>(null) }
     var deleting by remember { mutableStateOf<Recipient?>(null) }
     var consentAsk by remember { mutableStateOf<Boolean?>(null) }
+    AutoRefresh(enabled = !dialog && deleting == null && consentAsk == null && !ui.busy) { vm.refresh() }
     val canWrite = app.can(Perm.NOTIFICATION_WRITE)
     val canDelete = app.can(Perm.NOTIFICATION_DELETE)
     val canSetting = app.can(Perm.SETTING_WRITE)
