@@ -55,8 +55,8 @@ class MainActivity : ComponentActivity() {
                 var crashed by remember { mutableStateOf(CrashGuard.pending(applicationContext) != null) }
                 Surface(Modifier.fillMaxSize()) {
                     if (crashed) {
-                        ErrorPage("EaglEye closed unexpectedly", "Sorry about that. Your session is safe. If this keeps happening, update the app or tell your administrator.",
-                            "Continue") { CrashGuard.clear(applicationContext); crashed = false }
+                        ErrorPage(title = "EaglEye closed unexpectedly", message = "Sorry about that. Your session is safe. If this keeps happening, update the app or tell your administrator.",
+                            actionLabel = "Continue", onAction = { CrashGuard.clear(applicationContext); crashed = false })
                         return@Surface
                     }
                     Column(Modifier.fillMaxSize()) {
